@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
-import '../services/anilibria_service.dart';
+import '../services/anime_models.dart';
 import '../services/library_service.dart';
 import '../services/shader_manager.dart';
 import '../theme/nothing_theme.dart';
@@ -14,9 +14,9 @@ class PlayerScreen extends StatefulWidget {
   final String title;
   final String source;
   final String? releaseTitle;
-  final List<AniLibriaEpisode>? episodes;
+  final List<CatalogEpisode>? episodes;
   final int initialEpisodeIndex;
-  final AniLibriaQuality initialQuality;
+  final String initialQuality;
 
   const PlayerScreen({
     super.key,
@@ -25,7 +25,7 @@ class PlayerScreen extends StatefulWidget {
     this.releaseTitle,
     this.episodes,
     this.initialEpisodeIndex = 0,
-    this.initialQuality = AniLibriaQuality.q1080,
+    this.initialQuality = '1080P',
   });
 
   @override
@@ -43,7 +43,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   UpscalePreset _upscale = ShaderManager.instance.defaultUpscale;
   AsciiMode _ascii = ShaderManager.instance.defaultAscii;
   late int _episodeIndex = widget.initialEpisodeIndex;
-  late AniLibriaQuality _quality = widget.initialQuality;
+  late String _quality = widget.initialQuality;
   late String _activeSource = widget.source;
   bool _restoredPosition = false;
   Duration? _pendingRestorePosition;
@@ -52,7 +52,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   StreamSubscription<bool>? _completedSub;
   bool _advancingEpisode = false;
 
-  AniLibriaEpisode? get _currentEpisode {
+  CatalogEpisode? get _currentEpisode {
     final eps = widget.episodes;
     if (eps == null || _episodeIndex < 0 || _episodeIndex >= eps.length) {
       return null;
@@ -175,7 +175,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final ep = _currentEpisode;
     if (ep == null) return null;
     final available = ep.availableQualities;
-    if (available.length <= 1) return _quality.label;
+    if (available.length <= 1) return _quality;
 
     final idx = available.indexOf(_quality);
     final next = available[(idx + 1) % available.length];
@@ -187,9 +187,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _quality = resolved.quality;
       _activeSource = resolved.url;
     });
-    await AniLibriaService.instance.savePreferredQuality(resolved.quality);
+    await StreamQualityPrefs.savePreferred(resolved.quality);
     await _openCurrentMedia(exactPosition: currentPos);
-    return resolved.quality.label;
+    return resolved.quality;
   }
 
   Future<void> _cycleAscii() async {
@@ -265,9 +265,9 @@ class _NothingPlayerOverlay extends StatefulWidget {
   final String title;
   final UpscalePreset upscale;
   final AsciiMode ascii;
-  final List<AniLibriaEpisode>? episodes;
+  final List<CatalogEpisode>? episodes;
   final int episodeIndex;
-  final AniLibriaQuality? quality;
+  final String? quality;
   final Future<void> Function(int index) onSelectEpisode;
   final Future<String?> Function()? onCycleQuality;
   final Future<void> Function() onCycleAscii;
@@ -334,7 +334,7 @@ class _NothingPlayerOverlayState extends State<_NothingPlayerOverlay> {
     });
   }
 
-  AniLibriaEpisode? get _currentEpisode {
+  CatalogEpisode? get _currentEpisode {
     final eps = widget.episodes;
     if (eps == null ||
         widget.episodeIndex < 0 ||
@@ -749,9 +749,10 @@ class _NothingPlayerOverlayState extends State<_NothingPlayerOverlay> {
                 children: [
                   if (widget.quality != null && widget.onCycleQuality != null)
                     NothingPill(
-                      label: widget.quality!.label,
+                      label: widget.quality!,
                       icon: Icons.hd_outlined,
-                      active: widget.quality == AniLibriaQuality.q1080,
+                      active: widget.quality == '1080P' ||
+                          widget.quality == '720P',
                       onTap: () async {
                         final label = await widget.onCycleQuality!();
                         _restartHideTimer();
@@ -997,7 +998,7 @@ class _TrackPickerSheet extends StatelessWidget {
 }
 
 class _EpisodePickerSheet extends StatelessWidget {
-  final List<AniLibriaEpisode> episodes;
+  final List<CatalogEpisode> episodes;
   final int currentIndex;
   final ValueChanged<int> onSelect;
 
@@ -1062,8 +1063,8 @@ class _EpisodePickerSheet extends StatelessWidget {
                       ),
                       trailing: Text(
                         ep.availableQualities.isEmpty
-                            ? 'NO HLS'
-                            : ep.availableQualities.first.label,
+                            ? 'OFFLINE'
+                            : ep.availableQualities.first,
                         style: const TextStyle(
                           fontFamily: 'monospace',
                           fontSize: 10,

@@ -5,7 +5,7 @@ Cross-platform anime & video player built with **Flutter** and **`media_kit` (`l
 ## Features
 
 - **Nothing OS Aesthetic**: Pure OLED black, dotted-matrix canvas, tabular monospace telemetry, and crimson (`#D71921`) accents.
-- **AniLibria / AniLiberty API v1 Catalog**: Browse releases, search by title, filter by genre/type/ongoing/sort, switch HLS stream quality (`1080P` / `720P` / `480P`), smart `SKIP OP` / `NEXT EP` using release timestamps, episode playlist, auto-advance, and per-episode resume progress.
+- **Multi-Source Anime Catalog (AniLibria + AnimeVost)**: Search across both sources simultaneously (`ALL`) or browse individually (`ANILIBRIA` 1080p HLS with genre/type/ongoing filters & OP/ED skip; `ANIMEVOST` huge Russian-dubbed archive including Re:Zero & classics with direct 720p/480p MP4 streams), with smart query normalization (`Re:Zero` / `резеро`), quality switching, auto-next episode, and per-episode resume progress.
 - **Instant ASCII ↔ Video Switching**: Toggle live GPU GLSL ASCII rendering (`OFF` → `ASCII MONO` → `ASCII COLOR`) without interrupting playback or audio sync.
 - **Real-time Anime4K GLSL Upscaling**: Presets (`OFF`, `ECO`, `BALANCED`, `ULTRA`) tuned for both desktop GPUs and mobile devices (e.g., 1.5K displays / Snapdragon 7s Gen 3).
 - **Local Library & Direct Streams**: Index local video folders (`.mkv`, `.mp4`, `.webm`, etc.) with natural episode sorting, resume timestamps, or play direct `.m3u8`/HTTP/Jellyfin stream URLs.

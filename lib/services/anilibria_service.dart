@@ -1,22 +1,8 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
 
-enum AniLibriaQuality {
-  q1080('1080P', 1080),
-  q720('720P', 720),
-  q480('480P', 480);
-
-  final String label;
-  final int height;
-  const AniLibriaQuality(this.label, this.height);
-
-  AniLibriaQuality next() {
-    final values = AniLibriaQuality.values;
-    return values[(index + 1) % values.length];
-  }
-}
+import 'anime_models.dart';
 
 enum AniLibriaSort {
   fresh('FRESH_AT_DESC', 'FRESH'),
@@ -41,248 +27,6 @@ class AniLibriaGenre {
       );
 }
 
-class AniLibriaEpisode {
-  final String id;
-  final double ordinal;
-  final int? sortOrder;
-  final String? name;
-  final String? nameEnglish;
-  final int? durationSeconds;
-  final int? openingStart;
-  final int? openingStop;
-  final int? endingStart;
-  final int? endingStop;
-  final String? previewUrl;
-  final String? hls480;
-  final String? hls720;
-  final String? hls1080;
-
-  const AniLibriaEpisode({
-    required this.id,
-    required this.ordinal,
-    this.sortOrder,
-    this.name,
-    this.nameEnglish,
-    this.durationSeconds,
-    this.openingStart,
-    this.openingStop,
-    this.endingStart,
-    this.endingStop,
-    this.previewUrl,
-    this.hls480,
-    this.hls720,
-    this.hls1080,
-  });
-
-  factory AniLibriaEpisode.fromJson(
-    Map<String, dynamic> json,
-    String baseHost,
-  ) {
-    final opening = json['opening'] as Map<String, dynamic>?;
-    final ending = json['ending'] as Map<String, dynamic>?;
-    final preview = json['preview'] as Map<String, dynamic>?;
-    final optPreview = preview?['optimized'] as Map<String, dynamic>?;
-
-    final rawPreview = (optPreview?['preview'] as String?) ??
-        (preview?['preview'] as String?) ??
-        (optPreview?['src'] as String?) ??
-        (preview?['src'] as String?);
-
-    return AniLibriaEpisode(
-      id: (json['id'] ?? json['ordinal'] ?? '').toString(),
-      ordinal: (json['ordinal'] as num?)?.toDouble() ?? 0,
-      sortOrder: (json['sort_order'] as num?)?.toInt(),
-      name: _cleanOpt(json['name'] as String?),
-      nameEnglish: _cleanOpt(json['name_english'] as String?),
-      durationSeconds: (json['duration'] as num?)?.toInt(),
-      openingStart: (opening?['start'] as num?)?.toInt(),
-      openingStop: (opening?['stop'] as num?)?.toInt(),
-      endingStart: (ending?['start'] as num?)?.toInt(),
-      endingStop: (ending?['stop'] as num?)?.toInt(),
-      previewUrl: AniLibriaService.resolveUrl(rawPreview, baseHost: baseHost),
-      hls480: _cleanOpt(json['hls_480'] as String?),
-      hls720: _cleanOpt(json['hls_720'] as String?),
-      hls1080: _cleanOpt(json['hls_1080'] as String?),
-    );
-  }
-
-  String get ordinalLabel {
-    if (ordinal == ordinal.roundToDouble()) {
-      return ordinal.toInt().toString().padLeft(2, '0');
-    }
-    return ordinal.toString();
-  }
-
-  String get displayTitle {
-    final epTitle = name ?? nameEnglish;
-    if (epTitle == null || epTitle.isEmpty) return 'EP $ordinalLabel';
-    return 'EP $ordinalLabel — $epTitle';
-  }
-
-  bool get hasOpeningRange =>
-      openingStart != null &&
-      openingStop != null &&
-      openingStop! > openingStart!;
-
-  bool get hasEndingRange =>
-      endingStart != null && endingStop != null && endingStop! > endingStart!;
-
-  List<AniLibriaQuality> get availableQualities => [
-        if (hls1080 != null) AniLibriaQuality.q1080,
-        if (hls720 != null) AniLibriaQuality.q720,
-        if (hls480 != null) AniLibriaQuality.q480,
-      ];
-
-  bool get hasStream => availableQualities.isNotEmpty;
-
-  String? rawUrlFor(AniLibriaQuality quality) => switch (quality) {
-        AniLibriaQuality.q1080 => hls1080,
-        AniLibriaQuality.q720 => hls720,
-        AniLibriaQuality.q480 => hls480,
-      };
-
-  /// Returns the URL for [preferred] or falls back to the best available quality.
-  ({AniLibriaQuality quality, String url})? resolveStream(
-    AniLibriaQuality preferred,
-  ) {
-    final ordered = <AniLibriaQuality>[
-      preferred,
-      AniLibriaQuality.q1080,
-      AniLibriaQuality.q720,
-      AniLibriaQuality.q480,
-    ];
-    for (final q in ordered) {
-      final url = rawUrlFor(q);
-      if (url != null && url.isNotEmpty) {
-        return (quality: q, url: url);
-      }
-    }
-    return null;
-  }
-
-  static String? _cleanOpt(String? v) {
-    final t = v?.trim();
-    return (t == null || t.isEmpty) ? null : t;
-  }
-}
-
-class AniLibriaRelease {
-  final int id;
-  final String alias;
-  final String mainTitle;
-  final String? englishTitle;
-  final String? typeLabel;
-  final int? year;
-  final String? seasonLabel;
-  final String? posterUrl;
-  final String? posterPreviewUrl;
-  final int? episodesTotal;
-  final bool isOngoing;
-  final String? ageRatingLabel;
-  final String? description;
-  final int? favoritesCount;
-  final List<AniLibriaGenre> genres;
-  final List<AniLibriaEpisode> episodes;
-
-  const AniLibriaRelease({
-    required this.id,
-    required this.alias,
-    required this.mainTitle,
-    this.englishTitle,
-    this.typeLabel,
-    this.year,
-    this.seasonLabel,
-    this.posterUrl,
-    this.posterPreviewUrl,
-    this.episodesTotal,
-    this.isOngoing = false,
-    this.ageRatingLabel,
-    this.description,
-    this.favoritesCount,
-    this.genres = const [],
-    this.episodes = const [],
-  });
-
-  factory AniLibriaRelease.fromJson(
-    Map<String, dynamic> json,
-    String baseHost,
-  ) {
-    final nameObj = (json['name'] as Map<String, dynamic>?) ?? const {};
-    final typeObj = json['type'] as Map<String, dynamic>?;
-    final seasonObj = json['season'] as Map<String, dynamic>?;
-    final ageObj = json['age_rating'] as Map<String, dynamic>?;
-    final posterObj = json['poster'] as Map<String, dynamic>?;
-    final optPoster = posterObj?['optimized'] as Map<String, dynamic>?;
-
-    final fullPoster = (optPoster?['src'] as String?) ??
-        (posterObj?['src'] as String?) ??
-        (posterObj?['preview'] as String?);
-    final previewPoster = (optPoster?['preview'] as String?) ??
-        (posterObj?['preview'] as String?) ??
-        fullPoster;
-
-    final rawGenres = (json['genres'] as List<dynamic>?) ?? const [];
-    final genres = rawGenres
-        .whereType<Map<String, dynamic>>()
-        .map(AniLibriaGenre.fromJson)
-        .where((g) => g.name.isNotEmpty)
-        .toList(growable: false);
-
-    final rawEpisodes = (json['episodes'] as List<dynamic>?) ?? const [];
-    final episodes = rawEpisodes
-        .whereType<Map<String, dynamic>>()
-        .map((e) => AniLibriaEpisode.fromJson(e, baseHost))
-        .toList();
-    episodes.sort((a, b) {
-      final sa = a.sortOrder ?? a.ordinal;
-      final sb = b.sortOrder ?? b.ordinal;
-      return sa.compareTo(sb);
-    });
-
-    final rawDesc = json['description'] as String?;
-
-    return AniLibriaRelease(
-      id: (json['id'] as num).toInt(),
-      alias: (json['alias'] as String?) ?? '',
-      mainTitle: (nameObj['main'] as String?)?.trim() ??
-          (nameObj['english'] as String?)?.trim() ??
-          'UNKNOWN RELEASE',
-      englishTitle: (nameObj['english'] as String?)?.trim(),
-      typeLabel: (typeObj?['description'] as String?) ??
-          (typeObj?['value'] as String?),
-      year: (json['year'] as num?)?.toInt(),
-      seasonLabel: (seasonObj?['description'] as String?) ??
-          (seasonObj?['value'] as String?),
-      posterUrl: AniLibriaService.resolveUrl(fullPoster, baseHost: baseHost),
-      posterPreviewUrl:
-          AniLibriaService.resolveUrl(previewPoster, baseHost: baseHost),
-      episodesTotal: (json['episodes_total'] as num?)?.toInt(),
-      isOngoing: json['is_ongoing'] as bool? ?? false,
-      ageRatingLabel: ageObj?['label'] as String?,
-      description: rawDesc?.replaceAll(RegExp(r'<[^>]*>'), '').trim(),
-      favoritesCount: (json['added_in_users_favorites'] as num?)?.toInt(),
-      genres: genres,
-      episodes: episodes,
-    );
-  }
-}
-
-class AniLibriaCatalogPage {
-  final List<AniLibriaRelease> items;
-  final int currentPage;
-  final int totalPages;
-  final int total;
-
-  const AniLibriaCatalogPage({
-    required this.items,
-    required this.currentPage,
-    required this.totalPages,
-    required this.total,
-  });
-
-  bool get hasNextPage => currentPage < totalPages;
-}
-
 class AniLibriaService {
   AniLibriaService._();
   static final AniLibriaService instance = AniLibriaService._();
@@ -292,7 +36,6 @@ class AniLibriaService {
     'https://anilibria.top',
   ];
 
-  static const _prefQualityKey = 'preferred_anilibria_quality';
   static const _timeout = Duration(seconds: 15);
 
   int _mirrorIndex = 0;
@@ -309,21 +52,6 @@ class AniLibriaService {
     }
     final host = baseHost ?? _mirrors.first;
     return trimmed.startsWith('/') ? '$host$trimmed' : '$host/$trimmed';
-  }
-
-  Future<AniLibriaQuality> getPreferredQuality() async {
-    final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString(_prefQualityKey);
-    if (saved == null) return AniLibriaQuality.q1080;
-    return AniLibriaQuality.values.firstWhere(
-      (q) => q.name == saved,
-      orElse: () => AniLibriaQuality.q1080,
-    );
-  }
-
-  Future<void> savePreferredQuality(AniLibriaQuality quality) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefQualityKey, quality.name);
   }
 
   Future<dynamic> _getJson(
@@ -365,7 +93,7 @@ class AniLibriaService {
     throw lastError ?? Exception('AniLibria API unreachable');
   }
 
-  Future<AniLibriaCatalogPage> fetchCatalog({
+  Future<CatalogPageResult> fetchCatalog({
     String? search,
     int page = 1,
     int limit = 24,
@@ -375,15 +103,64 @@ class AniLibriaService {
     int? year,
     bool ongoingOnly = false,
   }) async {
+    final trimmed = search?.trim() ?? '';
+    if (trimmed.isEmpty || page > 1) {
+      return _fetchCatalogSingle(
+        search: trimmed,
+        page: page,
+        limit: limit,
+        sorting: sorting,
+        genreId: genreId,
+        type: type,
+        year: year,
+        ongoingOnly: ongoingOnly,
+      );
+    }
+
+    final variants = AnimeSearchQueryHelper.buildVariants(trimmed);
+    CatalogPageResult? lastResult;
+    for (final variant in variants) {
+      final result = await _fetchCatalogSingle(
+        search: variant,
+        page: page,
+        limit: limit,
+        sorting: sorting,
+        genreId: genreId,
+        type: type,
+        year: year,
+        ongoingOnly: ongoingOnly,
+      );
+      lastResult = result;
+      if (result.items.isNotEmpty) return result;
+    }
+
+    return lastResult ??
+        const CatalogPageResult(
+          items: [],
+          currentPage: 1,
+          totalPages: 1,
+          total: 0,
+        );
+  }
+
+  Future<CatalogPageResult> _fetchCatalogSingle({
+    required String search,
+    required int page,
+    required int limit,
+    required AniLibriaSort sorting,
+    int? genreId,
+    String? type,
+    int? year,
+    required bool ongoingOnly,
+  }) async {
     final query = <String, String>{
       'limit': '$limit',
       'page': '$page',
       'f[sorting]': sorting.apiValue,
     };
 
-    final trimmed = search?.trim();
-    if (trimmed != null && trimmed.isNotEmpty) {
-      query['f[search]'] = trimmed;
+    if (search.isNotEmpty) {
+      query['f[search]'] = search;
     }
     if (genreId != null) {
       query['f[genres]'] = '$genreId';
@@ -408,14 +185,14 @@ class AniLibriaService {
     final rawList = (decoded['data'] as List<dynamic>?) ?? const [];
     final items = rawList
         .whereType<Map<String, dynamic>>()
-        .map((e) => AniLibriaRelease.fromJson(e, host))
+        .map((e) => parseReleaseJson(e, baseHost: host))
         .toList(growable: false);
 
     final meta = (decoded['meta'] as Map<String, dynamic>?) ?? const {};
     final pagination =
         (meta['pagination'] as Map<String, dynamic>?) ?? const {};
 
-    return AniLibriaCatalogPage(
+    return CatalogPageResult(
       items: items,
       currentPage: (pagination['current_page'] as num?)?.toInt() ?? page,
       totalPages: (pagination['total_pages'] as num?)?.toInt() ?? page,
@@ -423,12 +200,12 @@ class AniLibriaService {
     );
   }
 
-  Future<AniLibriaRelease> fetchReleaseDetails(int releaseId) async {
+  Future<CatalogRelease> fetchReleaseDetails(int releaseId) async {
     final decoded = await _getJson('/anime/releases/$releaseId');
     if (decoded is! Map<String, dynamic>) {
       throw Exception('Unexpected AniLibria release response');
     }
-    return AniLibriaRelease.fromJson(decoded, activeHost);
+    return parseReleaseJson(decoded, baseHost: activeHost);
   }
 
   Future<List<AniLibriaGenre>> fetchGenres() async {
@@ -456,5 +233,117 @@ class AniLibriaService {
       ..sort((a, b) => b.compareTo(a));
     _cachedYears = List.unmodifiable(list);
     return _cachedYears!;
+  }
+
+  static CatalogRelease parseReleaseJson(
+    Map<String, dynamic> json, {
+    String baseHost = 'https://aniliberty.top',
+  }) {
+    final nameObj = (json['name'] as Map<String, dynamic>?) ?? const {};
+    final typeObj = json['type'] as Map<String, dynamic>?;
+    final seasonObj = json['season'] as Map<String, dynamic>?;
+    final ageObj = json['age_rating'] as Map<String, dynamic>?;
+    final posterObj = json['poster'] as Map<String, dynamic>?;
+    final optPoster = posterObj?['optimized'] as Map<String, dynamic>?;
+
+    final fullPoster = (optPoster?['src'] as String?) ??
+        (posterObj?['src'] as String?) ??
+        (posterObj?['preview'] as String?);
+    final previewPoster = (optPoster?['preview'] as String?) ??
+        (posterObj?['preview'] as String?) ??
+        fullPoster;
+
+    final rawGenres = (json['genres'] as List<dynamic>?) ?? const [];
+    final genres = rawGenres
+        .whereType<Map<String, dynamic>>()
+        .map((g) => (g['name'] as String?)?.trim() ?? '')
+        .where((name) => name.isNotEmpty)
+        .toList(growable: false);
+
+    final rawEpisodes = (json['episodes'] as List<dynamic>?) ?? const [];
+    final sortable = <({num order, CatalogEpisode ep})>[];
+    for (final raw in rawEpisodes) {
+      if (raw is! Map<String, dynamic>) continue;
+      final ep = _parseEpisodeJson(raw, baseHost);
+      final order = (raw['sort_order'] as num?) ?? ep.ordinal;
+      sortable.add((order: order, ep: ep));
+    }
+    sortable.sort((a, b) => a.order.compareTo(b.order));
+    final episodes = sortable.map((e) => e.ep).toList(growable: false);
+
+    final rawDesc = json['description'] as String?;
+
+    return CatalogRelease(
+      source: AnimeSource.anilibria,
+      id: (json['id'] as num).toInt(),
+      mainTitle: _cleanOpt(nameObj['main'] as String?) ??
+          _cleanOpt(nameObj['english'] as String?) ??
+          'UNKNOWN RELEASE',
+      englishTitle: _cleanOpt(nameObj['english'] as String?),
+      typeLabel: (typeObj?['description'] as String?) ??
+          (typeObj?['value'] as String?),
+      year: (json['year'] as num?)?.toInt(),
+      seasonLabel: (seasonObj?['description'] as String?) ??
+          (seasonObj?['value'] as String?),
+      posterUrl: resolveUrl(fullPoster, baseHost: baseHost),
+      posterPreviewUrl: resolveUrl(previewPoster, baseHost: baseHost),
+      episodesTotal: (json['episodes_total'] as num?)?.toInt(),
+      isOngoing: json['is_ongoing'] as bool? ?? false,
+      ageRatingLabel: ageObj?['label'] as String?,
+      description: rawDesc?.replaceAll(RegExp(r'<[^>]*>'), '').trim(),
+      genres: genres,
+      episodes: episodes,
+    );
+  }
+
+  static CatalogEpisode _parseEpisodeJson(
+    Map<String, dynamic> json,
+    String baseHost,
+  ) {
+    final opening = json['opening'] as Map<String, dynamic>?;
+    final ending = json['ending'] as Map<String, dynamic>?;
+    final preview = json['preview'] as Map<String, dynamic>?;
+    final optPreview = preview?['optimized'] as Map<String, dynamic>?;
+
+    final rawPreview = (optPreview?['preview'] as String?) ??
+        (preview?['preview'] as String?) ??
+        (optPreview?['src'] as String?) ??
+        (preview?['src'] as String?);
+
+    final hls1080 = _cleanOpt(json['hls_1080'] as String?);
+    final hls720 = _cleanOpt(json['hls_720'] as String?);
+    final hls480 = _cleanOpt(json['hls_480'] as String?);
+    final streams = <String, String>{
+      '1080P': ?hls1080,
+      '720P': ?hls720,
+      '480P': ?hls480,
+    };
+
+    final ordinal = (json['ordinal'] as num?)?.toDouble() ?? 0;
+    final ordinalStr = ordinal == ordinal.roundToDouble()
+        ? ordinal.toInt().toString().padLeft(2, '0')
+        : ordinal.toString();
+    final epName =
+        _cleanOpt(json['name'] as String?) ??
+        _cleanOpt(json['name_english'] as String?);
+
+    return CatalogEpisode(
+      id: (json['id'] ?? json['ordinal'] ?? '').toString(),
+      ordinal: ordinal,
+      displayTitle:
+          epName == null ? 'EP $ordinalStr' : 'EP $ordinalStr — $epName',
+      durationSeconds: (json['duration'] as num?)?.toInt(),
+      openingStart: (opening?['start'] as num?)?.toInt(),
+      openingStop: (opening?['stop'] as num?)?.toInt(),
+      endingStart: (ending?['start'] as num?)?.toInt(),
+      endingStop: (ending?['stop'] as num?)?.toInt(),
+      previewUrl: resolveUrl(rawPreview, baseHost: baseHost),
+      streams: streams,
+    );
+  }
+
+  static String? _cleanOpt(String? v) {
+    final t = v?.trim();
+    return (t == null || t.isEmpty) ? null : t;
   }
 }

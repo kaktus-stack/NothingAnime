@@ -2,6 +2,8 @@ import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../services/anilibria_service.dart';
+import '../services/anime_models.dart';
+import '../services/animevost_service.dart';
 import '../services/library_service.dart';
 import '../services/shader_manager.dart';
 import '../theme/nothing_theme.dart';
@@ -45,7 +47,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildHeader() {
-    const titles = ['LIBRARY', 'ANILIBRIA', 'SHADER LAB'];
+    const titles = ['LIBRARY', 'CATALOG', 'SHADER LAB'];
     return Container(
       padding: const EdgeInsets.fromLTRB(20, 14, 20, 12),
       decoration: const BoxDecoration(
@@ -525,11 +527,13 @@ class _DiscoverTabState extends State<_DiscoverTab> {
     'WEB',
   ];
 
-  final _service = AniLibriaService.instance;
+  final _libria = AniLibriaService.instance;
+  final _vost = AnimeVostService.instance;
   final _searchCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
 
-  List<AniLibriaRelease> _items = const [];
+  AnimeSource _source = AnimeSource.all;
+  List<CatalogRelease> _items = const [];
   List<AniLibriaGenre> _genres = const [];
   AniLibriaSort _sort = AniLibriaSort.fresh;
   AniLibriaGenre? _selectedGenre;
@@ -586,11 +590,113 @@ class _DiscoverTabState extends State<_DiscoverTab> {
   Future<void> _loadGenresIfNeeded() async {
     if (_genres.isNotEmpty) return;
     try {
-      final list = await _service.fetchGenres();
+      final list = await _libria.fetchGenres();
       if (mounted) setState(() => _genres = list);
     } catch (_) {
       // Non-fatal; catalog still works without genres list.
     }
+  }
+
+  bool get _hasLibriaFilters =>
+      _selectedGenre != null ||
+      _selectedType != null ||
+      _ongoingOnly ||
+      _sort != AniLibriaSort.fresh;
+
+  Future<CatalogPageResult> _fetchForCurrentSource(int targetPage) async {
+    final query = _searchCtrl.text.trim();
+
+    if (_source == AnimeSource.anilibria ||
+        (_source == AnimeSource.all && _hasLibriaFilters)) {
+      return _libria.fetchCatalog(
+        search: query,
+        page: targetPage,
+        limit: 24,
+        sorting: _sort,
+        genreId: _selectedGenre?.id,
+        type: _selectedType,
+        ongoingOnly: _ongoingOnly,
+      );
+    }
+
+    if (_source == AnimeSource.animevost) {
+      return _vost.fetchCatalog(
+        search: query,
+        page: targetPage,
+        limit: 24,
+      );
+    }
+
+    // AnimeSource.all: query both AniLibria and AnimeVost concurrently.
+    Object? libriaErr;
+    Object? vostErr;
+    CatalogPageResult? libriaPage;
+    CatalogPageResult? vostPage;
+
+    await Future.wait([
+      _libria
+          .fetchCatalog(search: query, page: targetPage, limit: 16)
+          .then((res) => libriaPage = res)
+          .catchError((Object e) {
+        libriaErr = e;
+        return const CatalogPageResult(
+          items: [],
+          currentPage: 1,
+          totalPages: 1,
+          total: 0,
+        );
+      }),
+      _vost
+          .fetchCatalog(
+            search: query,
+            page: targetPage,
+            limit: 16,
+          )
+          .then((res) => vostPage = res)
+          .catchError((Object e) {
+        vostErr = e;
+        return const CatalogPageResult(
+          items: [],
+          currentPage: 1,
+          totalPages: 1,
+          total: 0,
+        );
+      }),
+    ]);
+
+    if (libriaPage == null && vostPage == null) {
+      throw libriaErr ?? vostErr ?? Exception('All anime sources unreachable');
+    }
+
+    final a = libriaPage?.items ?? const <CatalogRelease>[];
+    final b = vostPage?.items ?? const <CatalogRelease>[];
+    final merged = <CatalogRelease>[];
+    final seen = <String>{};
+
+    if (query.isNotEmpty) {
+      for (final item in [...a, ...b]) {
+        if (seen.add(item.uniqueKey)) merged.add(item);
+      }
+    } else {
+      final maxLen = a.length > b.length ? a.length : b.length;
+      for (var i = 0; i < maxLen; i++) {
+        if (i < a.length && seen.add(a[i].uniqueKey)) merged.add(a[i]);
+        if (i < b.length && seen.add(b[i].uniqueKey)) merged.add(b[i]);
+      }
+    }
+
+    final maxPages = [
+      libriaPage?.totalPages ?? 1,
+      vostPage?.totalPages ?? 1,
+    ].reduce((x, y) => x > y ? x : y);
+    final total = (libriaPage?.total ?? 0) + (vostPage?.total ?? 0);
+
+    return CatalogPageResult(
+      items: merged,
+      currentPage: targetPage,
+      totalPages: query.isNotEmpty ? 1 : maxPages,
+      total: total > 0 ? total : merged.length,
+    );
   }
 
   Future<void> _load({bool reset = true}) async {
@@ -609,18 +715,19 @@ class _DiscoverTabState extends State<_DiscoverTab> {
 
     final targetPage = reset ? 1 : _currentPage + 1;
     try {
-      final page = await _service.fetchCatalog(
-        search: _searchCtrl.text,
-        page: targetPage,
-        limit: 24,
-        sorting: _sort,
-        genreId: _selectedGenre?.id,
-        type: _selectedType,
-        ongoingOnly: _ongoingOnly,
-      );
+      final page = await _fetchForCurrentSource(targetPage);
       if (!mounted) return;
+      final existingKeys =
+          reset ? <String>{} : _items.map((e) => e.uniqueKey).toSet();
+      final appended = reset
+          ? page.items
+          : [
+              ..._items,
+              for (final item in page.items)
+                if (existingKeys.add(item.uniqueKey)) item,
+            ];
       setState(() {
-        _items = reset ? page.items : [..._items, ...page.items];
+        _items = appended;
         _currentPage = page.currentPage;
         _totalPages = page.totalPages;
         _totalItems = page.total;
@@ -640,11 +747,7 @@ class _DiscoverTabState extends State<_DiscoverTab> {
   Future<void> _loadNextPage() => _load(reset: false);
 
   bool get _hasActiveFilters =>
-      _searchCtrl.text.trim().isNotEmpty ||
-      _selectedGenre != null ||
-      _selectedType != null ||
-      _ongoingOnly ||
-      _sort != AniLibriaSort.fresh;
+      _searchCtrl.text.trim().isNotEmpty || _hasLibriaFilters;
 
   void _resetFilters() {
     _searchCtrl.clear();
@@ -653,6 +756,20 @@ class _DiscoverTabState extends State<_DiscoverTab> {
       _selectedGenre = null;
       _selectedType = null;
       _ongoingOnly = false;
+    });
+    _load(reset: true);
+  }
+
+  void _selectSource(AnimeSource next) {
+    if (_source == next) return;
+    setState(() {
+      _source = next;
+      if (next == AnimeSource.animevost) {
+        _sort = AniLibriaSort.fresh;
+        _selectedGenre = null;
+        _selectedType = null;
+        _ongoingOnly = false;
+      }
     });
     _load(reset: true);
   }
@@ -773,7 +890,7 @@ class _DiscoverTabState extends State<_DiscoverTab> {
             onChanged: (_) => setState(() {}),
             onSubmitted: (_) => _load(reset: true),
             decoration: InputDecoration(
-              hintText: 'SEARCH ANILIBRIA (НАЗВАНИЕ / TITLE)...',
+              hintText: 'SEARCH ANIME (RE:ZERO / НАЗВАНИЕ)...',
               hintStyle: const TextStyle(
                 fontFamily: 'monospace',
                 fontSize: 12,
@@ -816,37 +933,50 @@ class _DiscoverTabState extends State<_DiscoverTab> {
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 18),
             children: [
-              NothingPill(
-                label: 'SORT: ${_sort.label}',
-                icon: Icons.sort,
-                active: _sort != AniLibriaSort.fresh,
-                onTap: _cycleSort,
-              ),
-              const SizedBox(width: 8),
-              NothingPill(
-                label: 'ONGOING',
-                icon: Icons.live_tv,
-                active: _ongoingOnly,
-                accentRed: true,
-                onTap: () {
-                  setState(() => _ongoingOnly = !_ongoingOnly);
-                  _load(reset: true);
-                },
-              ),
-              const SizedBox(width: 8),
-              NothingPill(
-                label: _selectedGenre?.name.toUpperCase() ?? 'GENRES',
-                icon: Icons.category_outlined,
-                active: _selectedGenre != null,
-                accentRed: true,
-                onTap: _pickGenre,
-              ),
-              const SizedBox(width: 8),
-              NothingPill(
-                label: _selectedType != null ? 'TYPE: $_selectedType' : 'TYPE: ALL',
-                active: _selectedType != null,
-                onTap: _cycleType,
-              ),
+              for (final src in AnimeSource.values) ...[
+                NothingPill(
+                  label: src.shortBadge,
+                  active: _source == src,
+                  accentRed: true,
+                  onTap: () => _selectSource(src),
+                ),
+                const SizedBox(width: 8),
+              ],
+              if (_source != AnimeSource.animevost) ...[
+                NothingPill(
+                  label: 'SORT: ${_sort.label}',
+                  icon: Icons.sort,
+                  active: _sort != AniLibriaSort.fresh,
+                  onTap: _cycleSort,
+                ),
+                const SizedBox(width: 8),
+                NothingPill(
+                  label: 'ONGOING',
+                  icon: Icons.live_tv,
+                  active: _ongoingOnly,
+                  accentRed: true,
+                  onTap: () {
+                    setState(() => _ongoingOnly = !_ongoingOnly);
+                    _load(reset: true);
+                  },
+                ),
+                const SizedBox(width: 8),
+                NothingPill(
+                  label: _selectedGenre?.name.toUpperCase() ?? 'GENRES',
+                  icon: Icons.category_outlined,
+                  active: _selectedGenre != null,
+                  accentRed: true,
+                  onTap: _pickGenre,
+                ),
+                const SizedBox(width: 8),
+                NothingPill(
+                  label: _selectedType != null
+                      ? 'TYPE: $_selectedType'
+                      : 'TYPE: ALL',
+                  active: _selectedType != null,
+                  onTap: _cycleType,
+                ),
+              ],
               if (_hasActiveFilters) ...[
                 const SizedBox(width: 8),
                 NothingPill(
@@ -985,15 +1115,17 @@ class _DiscoverTabState extends State<_DiscoverTab> {
 }
 
 class _AnimeCard extends StatelessWidget {
-  final AniLibriaRelease item;
+  final CatalogRelease item;
 
   const _AnimeCard({required this.item});
 
   @override
   Widget build(BuildContext context) {
     final poster = item.posterPreviewUrl ?? item.posterUrl;
+    final epInfo = item.episodesText ??
+        (item.episodesTotal != null ? '${item.episodesTotal} EP' : null);
     final metaLine = [
-      if (item.episodesTotal != null) '${item.episodesTotal} EP',
+      ?epInfo,
       if (item.year != null) '${item.year}',
       if (item.typeLabel != null) item.typeLabel!,
     ].join(' // ');
@@ -1079,6 +1211,33 @@ class _AnimeCard extends StatelessWidget {
                         ),
                       ),
                     ),
+                  Positioned(
+                    bottom: 8,
+                    left: 8,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xCC000000),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: item.source == AnimeSource.anilibria
+                              ? NothingColors.red
+                              : NothingColors.border,
+                        ),
+                      ),
+                      child: Text(
+                        item.source.shortBadge,
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 9,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -1099,7 +1258,7 @@ class _AnimeCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    metaLine.isEmpty ? 'ANILIBRIA' : metaLine,
+                    metaLine.isEmpty ? item.source.label : metaLine,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -1126,28 +1285,28 @@ class _AnimeCard extends StatelessWidget {
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
         side: BorderSide(color: NothingColors.border),
       ),
-      builder: (_) => _AniLibriaReleaseSheet(previewRelease: item),
+      builder: (_) => _AnimeReleaseSheet(previewRelease: item),
     );
   }
 }
 
-class _AniLibriaReleaseSheet extends StatefulWidget {
-  final AniLibriaRelease previewRelease;
+class _AnimeReleaseSheet extends StatefulWidget {
+  final CatalogRelease previewRelease;
 
-  const _AniLibriaReleaseSheet({required this.previewRelease});
+  const _AnimeReleaseSheet({required this.previewRelease});
 
   @override
-  State<_AniLibriaReleaseSheet> createState() => _AniLibriaReleaseSheetState();
+  State<_AnimeReleaseSheet> createState() => _AnimeReleaseSheetState();
 }
 
-class _AniLibriaReleaseSheetState extends State<_AniLibriaReleaseSheet> {
-  AniLibriaRelease? _fullRelease;
-  AniLibriaQuality _quality = AniLibriaQuality.q1080;
+class _AnimeReleaseSheetState extends State<_AnimeReleaseSheet> {
+  CatalogRelease? _fullRelease;
+  String _quality = '1080P';
   final Map<String, WatchProgress?> _epProgress = {};
   bool _loading = true;
   String? _error;
 
-  AniLibriaRelease get _release => _fullRelease ?? widget.previewRelease;
+  CatalogRelease get _release => _fullRelease ?? widget.previewRelease;
 
   @override
   void initState() {
@@ -1161,9 +1320,16 @@ class _AniLibriaReleaseSheetState extends State<_AniLibriaReleaseSheet> {
       _error = null;
     });
     try {
-      final prefQ = await AniLibriaService.instance.getPreferredQuality();
-      final detail = await AniLibriaService.instance
-          .fetchReleaseDetails(widget.previewRelease.id);
+      final prefQ = await StreamQualityPrefs.getPreferred();
+      final CatalogRelease detail;
+      if (widget.previewRelease.source == AnimeSource.anilibria) {
+        detail = await AniLibriaService.instance
+            .fetchReleaseDetails(widget.previewRelease.id);
+      } else {
+        final eps = await AnimeVostService.instance
+            .fetchPlaylist(widget.previewRelease.id);
+        detail = widget.previewRelease.copyWith(episodes: eps);
+      }
       final progressMap = await _fetchEpisodesProgress(detail.episodes);
 
       if (!mounted) return;
@@ -1185,7 +1351,7 @@ class _AniLibriaReleaseSheetState extends State<_AniLibriaReleaseSheet> {
   }
 
   Future<Map<String, WatchProgress?>> _fetchEpisodesProgress(
-    List<AniLibriaEpisode> episodes,
+    List<CatalogEpisode> episodes,
   ) async {
     final map = <String, WatchProgress?>{};
     for (final ep in episodes) {
@@ -1207,7 +1373,7 @@ class _AniLibriaReleaseSheetState extends State<_AniLibriaReleaseSheet> {
     });
   }
 
-  int _recommendedEpisodeIndex(List<AniLibriaEpisode> episodes) {
+  int _recommendedEpisodeIndex(List<CatalogEpisode> episodes) {
     var lastStartedIdx = -1;
     for (var i = 0; i < episodes.length; i++) {
       final ep = episodes[i];
@@ -1247,9 +1413,11 @@ class _AniLibriaReleaseSheetState extends State<_AniLibriaReleaseSheet> {
   }
 
   Future<void> _cycleQuality() async {
-    final next = _quality.next();
+    const order = StreamQualityPrefs.defaultOrder;
+    final idx = order.indexOf(_quality);
+    final next = order[(idx + 1) % order.length];
     setState(() => _quality = next);
-    await AniLibriaService.instance.savePreferredQuality(next);
+    await StreamQualityPrefs.savePreferred(next);
   }
 
   @override
@@ -1348,7 +1516,7 @@ class _AniLibriaReleaseSheetState extends State<_AniLibriaReleaseSheet> {
                     onTap: () => _playEpisode(recIdx),
                   ),
                 NothingPill(
-                  label: 'QUALITY: ${_quality.label}',
+                  label: 'QUALITY: $_quality',
                   icon: Icons.hd_outlined,
                   onTap: _cycleQuality,
                 ),
@@ -1361,7 +1529,7 @@ class _AniLibriaReleaseSheetState extends State<_AniLibriaReleaseSheet> {
                 runSpacing: 6,
                 children: [
                   for (final g in release.genres)
-                    NothingPill(label: g.name.toUpperCase()),
+                    NothingPill(label: g.toUpperCase()),
                 ],
               ),
             ],
@@ -1448,8 +1616,8 @@ class _AniLibriaReleaseSheetState extends State<_AniLibriaReleaseSheet> {
 }
 
 class _EpisodeTile extends StatelessWidget {
-  final AniLibriaEpisode episode;
-  final AniLibriaQuality preferredQuality;
+  final CatalogEpisode episode;
+  final String preferredQuality;
   final WatchProgress? progress;
   final VoidCallback? onTap;
 
@@ -1502,7 +1670,7 @@ class _EpisodeTile extends StatelessWidget {
                 ),
                 subtitle: Text(
                   [
-                    if (resolved != null) resolved.quality.label else 'NO HLS',
+                    if (resolved != null) resolved.quality else 'OFFLINE',
                     ?durationMin,
                     if (episode.hasOpeningRange) 'OP SKIP',
                   ].join(' // '),

@@ -3,6 +3,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:nothing_anime/main.dart';
 import 'package:nothing_anime/services/anilibria_service.dart';
+import 'package:nothing_anime/services/anime_models.dart';
+import 'package:nothing_anime/services/animevost_service.dart';
 import 'package:nothing_anime/services/shader_manager.dart';
 
 void main() {
@@ -17,9 +19,19 @@ void main() {
     expect(AsciiMode.color.next(), AsciiMode.off);
   });
 
-  test('AniLibriaRelease parses v1 JSON, resolves poster URL and HLS fallback',
+  test('AnimeSearchQueryHelper builds punctuation and alias variants', () {
+    final reZeroVariants = AnimeSearchQueryHelper.buildVariants('Re:Zero');
+    expect(reZeroVariants, contains('Re: Zero'));
+    expect(reZeroVariants, contains('Zero'));
+
+    final ruVariants = AnimeSearchQueryHelper.buildVariants('резеро');
+    expect(ruVariants, contains('Re: Zero'));
+    expect(ruVariants, contains('Жизнь в альтернативном'));
+  });
+
+  test('AniLibriaService parses v1 JSON, resolves poster URL and HLS fallback',
       () {
-    final release = AniLibriaRelease.fromJson({
+    final release = AniLibriaService.parseReleaseJson({
       'id': 10294,
       'alias': 'hunter-x-hunter',
       'year': 2011,
@@ -55,8 +67,9 @@ void main() {
           'hls_720': 'https://cache.libria.fun/1/720.m3u8',
         },
       ],
-    }, 'https://aniliberty.top');
+    }, baseHost: 'https://aniliberty.top');
 
+    expect(release.source, AnimeSource.anilibria);
     expect(release.mainTitle, 'Хантер х Хантер');
     expect(
       release.posterPreviewUrl,
@@ -66,12 +79,35 @@ void main() {
     expect(release.episodes.first.ordinalLabel, '01');
     expect(release.episodes.first.hasOpeningRange, isTrue);
     expect(
-      release.episodes[1].resolveStream(AniLibriaQuality.q1080),
-      (
-        quality: AniLibriaQuality.q720,
-        url: 'https://cache.libria.fun/2/720.m3u8',
-      ),
+      release.episodes[1].resolveStream('1080P'),
+      (quality: '720P', url: 'https://cache.libria.fun/2/720.m3u8'),
     );
+  });
+
+  test('AnimeVostService parses release title, genres, and episode counts', () {
+    final release = AnimeVostService.parseRelease({
+      'id': 3800,
+      'title':
+          'Жизнь в альтернативном мире с нуля (четвёртый сезон) / Re: Zero kara Hajimeru Isekai Seikatsu 4th Season [1-19 из 19]',
+      'description': 'Описание<br />Вторая строка',
+      'genre': 'приключения, фэнтези',
+      'year': '2026',
+      'urlImagePreview': 'https://static.openni.ru/poster.jpg',
+      'type': 'ТВ',
+    });
+
+    expect(release.source, AnimeSource.animevost);
+    expect(
+      release.mainTitle,
+      'Жизнь в альтернативном мире с нуля (четвёртый сезон)',
+    );
+    expect(
+      release.englishTitle,
+      'Re: Zero kara Hajimeru Isekai Seikatsu 4th Season',
+    );
+    expect(release.episodesText, '1-19 из 19');
+    expect(release.year, 2026);
+    expect(release.genres, ['приключения', 'фэнтези']);
   });
 
   testWidgets('NothingAnimeApp renders Nothing OS header and tabs',
