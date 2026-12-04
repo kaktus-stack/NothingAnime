@@ -3,6 +3,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 enum AnimeSource {
   all('ALL SOURCES'),
   anilibria('ANILIBRIA'),
+  dreamcast('DREAM CAST'),
+  anidub('ANIDUB'),
   animevost('ANIMEVOST');
 
   final String label;
@@ -11,6 +13,8 @@ enum AnimeSource {
   String get shortBadge => switch (this) {
         AnimeSource.all => 'ALL',
         AnimeSource.anilibria => 'LIBRIA',
+        AnimeSource.dreamcast => 'DREAM',
+        AnimeSource.anidub => 'ANIDUB',
         AnimeSource.animevost => 'VOST',
       };
 }
@@ -89,6 +93,7 @@ class CatalogRelease {
   final String? description;
   final List<String> genres;
   final List<CatalogEpisode> episodes;
+  final String? detailUrl;
 
   const CatalogRelease({
     required this.source,
@@ -107,28 +112,36 @@ class CatalogRelease {
     this.description,
     this.genres = const [],
     this.episodes = const [],
+    this.detailUrl,
   });
 
   String get uniqueKey => '${source.name}:$id';
 
-  CatalogRelease copyWith({List<CatalogEpisode>? episodes}) {
+  CatalogRelease copyWith({
+    List<CatalogEpisode>? episodes,
+    String? description,
+    List<String>? genres,
+    String? englishTitle,
+    int? episodesTotal,
+  }) {
     return CatalogRelease(
       source: source,
       id: id,
       mainTitle: mainTitle,
-      englishTitle: englishTitle,
+      englishTitle: englishTitle ?? this.englishTitle,
       typeLabel: typeLabel,
       year: year,
       seasonLabel: seasonLabel,
       posterUrl: posterUrl,
       posterPreviewUrl: posterPreviewUrl,
-      episodesTotal: episodesTotal,
+      episodesTotal: episodesTotal ?? this.episodesTotal,
       episodesText: episodesText,
       isOngoing: isOngoing,
       ageRatingLabel: ageRatingLabel,
-      description: description,
-      genres: genres,
+      description: description ?? this.description,
+      genres: genres ?? this.genres,
       episodes: episodes ?? this.episodes,
+      detailUrl: detailUrl,
     );
   }
 }

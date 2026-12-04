@@ -13,7 +13,7 @@ enum UpscalePreset {
     'BALANCED',
     'Anime4K CNN-M (2x GPU) — sharp lines & de-ringing on GPU',
   ),
-  ultra('ULTRA', 'Anime4K CNN-L + Denoise (2x GPU) — maximum GPU clarity');
+  ultra('ULTRA', 'Anime4K CNN-L + Mode A+A (2x GPU) — maximum GPU clarity');
 
   final String shortLabel;
   final String description;
@@ -56,7 +56,7 @@ class ShaderManager {
     'assets/shaders/anime4k/Anime4K_Restore_CNN_L.glsl',
     'assets/shaders/anime4k/Anime4K_Upscale_CNN_x2_S.glsl',
     'assets/shaders/anime4k/Anime4K_Upscale_CNN_x2_M.glsl',
-    'assets/shaders/anime4k/Anime4K_Upscale_Denoise_CNN_x2_L.glsl',
+    'assets/shaders/anime4k/Anime4K_AutoDownscalePre_x2.glsl',
   ];
 
   final Map<String, String> _extractedPaths = {};
@@ -154,7 +154,9 @@ class ShaderManager {
       UpscalePreset.ultra => const <String>[
           'Anime4K_Clamp_Highlights.glsl',
           'Anime4K_Restore_CNN_L.glsl',
-          'Anime4K_Upscale_Denoise_CNN_x2_L.glsl',
+          'Anime4K_Upscale_CNN_x2_M.glsl',
+          'Anime4K_AutoDownscalePre_x2.glsl',
+          'Anime4K_Restore_CNN_M.glsl',
         ],
     };
 

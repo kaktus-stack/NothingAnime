@@ -2,9 +2,11 @@ import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../services/anidub_service.dart';
 import '../services/anilibria_service.dart';
 import '../services/anime_models.dart';
 import '../services/animevost_service.dart';
+import '../services/dreamcast_service.dart';
 import '../services/library_service.dart';
 import '../theme/nothing_theme.dart';
 import 'player_screen.dart';
@@ -44,13 +46,21 @@ class _ReleaseDetailsScreenState extends State<ReleaseDetailsScreen> {
     try {
       final prefQ = await StreamQualityPrefs.getPreferred();
       final CatalogRelease detail;
-      if (widget.previewRelease.source == AnimeSource.anilibria) {
-        detail = await AniLibriaService.instance
-            .fetchReleaseDetails(widget.previewRelease.id);
-      } else {
-        final eps = await AnimeVostService.instance
-            .fetchPlaylist(widget.previewRelease.id);
-        detail = widget.previewRelease.copyWith(episodes: eps);
+      switch (widget.previewRelease.source) {
+        case AnimeSource.anilibria:
+        case AnimeSource.all:
+          detail = await AniLibriaService.instance
+              .fetchReleaseDetails(widget.previewRelease.id);
+        case AnimeSource.dreamcast:
+          detail = await DreamCastService.instance
+              .fetchReleaseDetails(widget.previewRelease);
+        case AnimeSource.anidub:
+          detail = await AniDubService.instance
+              .fetchReleaseDetails(widget.previewRelease);
+        case AnimeSource.animevost:
+          final eps = await AnimeVostService.instance
+              .fetchPlaylist(widget.previewRelease.id);
+          detail = widget.previewRelease.copyWith(episodes: eps);
       }
       final progressMap = await _fetchEpisodesProgress(detail.episodes);
 
@@ -448,7 +458,7 @@ class _ReleaseDetailsScreenState extends State<ReleaseDetailsScreen> {
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 36),
                     child: Center(
-                      child: CircularProgressIndicator(color: NothingColors.red),
+                      child: ExpressiveMorphLoader(label: 'Загружаем серии...'),
                     ),
                   )
                 else if (_error != null)
@@ -654,11 +664,16 @@ class _EpisodeCard extends StatelessWidget {
               ),
             ),
             if (progress != null && progress!.ratio > 0.01)
-              LinearProgressIndicator(
-                value: progress!.ratio,
-                minHeight: 2.5,
-                backgroundColor: NothingColors.border,
-                valueColor: const AlwaysStoppedAnimation(NothingColors.red),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                child: LinearProgressIndicator(
+                  // ignore: deprecated_member_use
+                  year2023: false,
+                  value: progress!.ratio,
+                  minHeight: 4,
+                  backgroundColor: NothingColors.border,
+                  color: NothingColors.red,
+                ),
               ),
           ],
         ),

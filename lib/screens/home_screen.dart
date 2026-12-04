@@ -1,9 +1,11 @@
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../services/anidub_service.dart';
 import '../services/anilibria_service.dart';
 import '../services/anime_models.dart';
 import '../services/animevost_service.dart';
+import '../services/dreamcast_service.dart';
 import '../services/library_service.dart';
 import '../services/shader_manager.dart';
 import '../theme/nothing_theme.dart';
@@ -28,6 +30,8 @@ class _HomeScreenState extends State<HomeScreen> {
   ];
 
   final _libria = AniLibriaService.instance;
+  final _dream = DreamCastService.instance;
+  final _anidub = AniDubService.instance;
   final _vost = AnimeVostService.instance;
   final _searchCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
@@ -106,6 +110,22 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
 
+    if (_source == AnimeSource.dreamcast) {
+      return _dream.fetchCatalog(
+        search: query,
+        page: targetPage,
+        limit: 16,
+      );
+    }
+
+    if (_source == AnimeSource.anidub) {
+      return _anidub.fetchCatalog(
+        search: query,
+        page: targetPage,
+        limit: 24,
+      );
+    }
+
     if (_source == AnimeSource.animevost) {
       return _vost.fetchCatalog(
         search: query,
@@ -114,64 +134,86 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
 
-    Object? libriaErr;
-    Object? vostErr;
+    Object? firstErr;
     CatalogPageResult? libriaPage;
+    CatalogPageResult? dreamPage;
+    CatalogPageResult? anidubPage;
     CatalogPageResult? vostPage;
+
+    const empty = CatalogPageResult(
+      items: [],
+      currentPage: 1,
+      totalPages: 1,
+      total: 0,
+    );
 
     await Future.wait([
       _libria
-          .fetchCatalog(search: query, page: targetPage, limit: 16)
+          .fetchCatalog(search: query, page: targetPage, limit: 12)
           .then((res) => libriaPage = res)
           .catchError((Object e) {
-        libriaErr = e;
-        return const CatalogPageResult(
-          items: [],
-          currentPage: 1,
-          totalPages: 1,
-          total: 0,
-        );
+        firstErr ??= e;
+        return empty;
+      }),
+      _dream
+          .fetchCatalog(search: query, page: targetPage, limit: 12)
+          .then((res) => dreamPage = res)
+          .catchError((Object e) {
+        firstErr ??= e;
+        return empty;
+      }),
+      _anidub
+          .fetchCatalog(search: query, page: targetPage, limit: 12)
+          .then((res) => anidubPage = res)
+          .catchError((Object e) {
+        firstErr ??= e;
+        return empty;
       }),
       _vost
-          .fetchCatalog(search: query, page: targetPage, limit: 16)
+          .fetchCatalog(search: query, page: targetPage, limit: 12)
           .then((res) => vostPage = res)
           .catchError((Object e) {
-        vostErr = e;
-        return const CatalogPageResult(
-          items: [],
-          currentPage: 1,
-          totalPages: 1,
-          total: 0,
-        );
+        firstErr ??= e;
+        return empty;
       }),
     ]);
 
-    if (libriaPage == null && vostPage == null) {
-      throw libriaErr ?? vostErr ?? Exception('Источники аниме недоступны');
+    if (libriaPage == null &&
+        dreamPage == null &&
+        anidubPage == null &&
+        vostPage == null) {
+      throw firstErr ?? Exception('Источники аниме недоступны');
     }
 
-    final a = libriaPage?.items ?? const <CatalogRelease>[];
-    final b = vostPage?.items ?? const <CatalogRelease>[];
+    final lists = <List<CatalogRelease>>[
+      libriaPage?.items ?? const <CatalogRelease>[],
+      dreamPage?.items ?? const <CatalogRelease>[],
+      anidubPage?.items ?? const <CatalogRelease>[],
+      vostPage?.items ?? const <CatalogRelease>[],
+    ];
     final merged = <CatalogRelease>[];
     final seen = <String>{};
 
-    if (query.isNotEmpty) {
-      for (final item in [...a, ...b]) {
-        if (seen.add(item.uniqueKey)) merged.add(item);
-      }
-    } else {
-      final maxLen = a.length > b.length ? a.length : b.length;
-      for (var i = 0; i < maxLen; i++) {
-        if (i < a.length && seen.add(a[i].uniqueKey)) merged.add(a[i]);
-        if (i < b.length && seen.add(b[i].uniqueKey)) merged.add(b[i]);
+    final maxLen =
+        lists.map((l) => l.length).reduce((x, y) => x > y ? x : y);
+    for (var i = 0; i < maxLen; i++) {
+      for (final list in lists) {
+        if (i < list.length && seen.add(list[i].uniqueKey)) {
+          merged.add(list[i]);
+        }
       }
     }
 
     final maxPages = [
       libriaPage?.totalPages ?? 1,
+      dreamPage?.totalPages ?? 1,
+      anidubPage?.totalPages ?? 1,
       vostPage?.totalPages ?? 1,
     ].reduce((x, y) => x > y ? x : y);
-    final total = (libriaPage?.total ?? 0) + (vostPage?.total ?? 0);
+    final total = (libriaPage?.total ?? 0) +
+        (dreamPage?.total ?? 0) +
+        (anidubPage?.total ?? 0) +
+        (vostPage?.total ?? 0);
 
     return CatalogPageResult(
       items: merged,
@@ -243,7 +285,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_source == next) return;
     setState(() {
       _source = next;
-      if (next == AnimeSource.animevost) {
+      if (next != AnimeSource.all && next != AnimeSource.anilibria) {
         _sort = AniLibriaSort.fresh;
         _selectedGenre = null;
         _selectedType = null;
@@ -382,6 +424,8 @@ class _HomeScreenState extends State<HomeScreen> {
   String _sourceLabel(AnimeSource src) => switch (src) {
         AnimeSource.all => 'Все',
         AnimeSource.anilibria => 'AniLibria',
+        AnimeSource.dreamcast => 'Dream Cast',
+        AnimeSource.anidub => 'AniDUB',
         AnimeSource.animevost => 'AniVost',
       };
 
@@ -547,7 +591,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             const SizedBox(width: 8),
           ],
-          if (_source != AnimeSource.animevost) ...[
+          if (_source == AnimeSource.all || _source == AnimeSource.anilibria) ...[
             Container(
               width: 1,
               margin: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
@@ -601,7 +645,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildBody() {
     if (_loading) {
       return const Center(
-        child: CircularProgressIndicator(color: NothingColors.red),
+        child: ExpressiveMorphLoader(label: 'Загружаем каталог...'),
       );
     }
 
@@ -705,9 +749,13 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Center(
                 child: _loadingMore
                     ? const Padding(
-                        padding: EdgeInsets.all(14),
-                        child: CircularProgressIndicator(
-                          color: NothingColors.red,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 36,
+                          vertical: 16,
+                        ),
+                        child: LinearProgressIndicator(
+                          // ignore: deprecated_member_use
+                          year2023: false,
                         ),
                       )
                     : (_currentPage < _totalPages
@@ -789,16 +837,31 @@ class _AnimePosterCardState extends State<_AnimePosterCard> {
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
-        decoration: BoxDecoration(
-          color: _hovered ? NothingColors.cardHover : NothingColors.card,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: _hovered ? NothingColors.red : NothingColors.border,
+      child: AnimatedScale(
+        scale: _hovered ? 1.022 : 1.0,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutBack,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          decoration: BoxDecoration(
+            color: _hovered ? NothingColors.cardHover : NothingColors.card,
+            borderRadius: BorderRadius.circular(_hovered ? 22 : 16),
+            border: Border.all(
+              color: _hovered ? NothingColors.red : NothingColors.border,
+              width: _hovered ? 1.4 : 1.0,
+            ),
+            boxShadow: _hovered
+                ? [
+                    BoxShadow(
+                      color: NothingColors.red.withValues(alpha: 0.22),
+                      blurRadius: 18,
+                      offset: const Offset(0, 6),
+                    ),
+                  ]
+                : null,
           ),
-        ),
-        clipBehavior: Clip.antiAlias,
+          clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () {
             Navigator.of(context).push(
@@ -890,9 +953,12 @@ class _AnimePosterCardState extends State<_AnimePosterCard> {
                           style: TextStyle(
                             fontSize: 9.5,
                             fontWeight: FontWeight.w700,
-                            color: item.source == AnimeSource.anilibria
-                                ? NothingColors.textPrimary
-                                : NothingColors.textMuted,
+                            color: switch (item.source) {
+                              AnimeSource.dreamcast => const Color(0xFFFF6B81),
+                              AnimeSource.anidub => const Color(0xFFFBBF24),
+                              AnimeSource.anilibria => NothingColors.textPrimary,
+                              _ => NothingColors.textMuted,
+                            },
                           ),
                         ),
                       ),
@@ -932,6 +998,7 @@ class _AnimePosterCardState extends State<_AnimePosterCard> {
             ],
           ),
         ),
+      ),
       ),
     );
   }
