@@ -1,15 +1,16 @@
 import 'package:material_ui/material_ui.dart';
 
-/// Nothing OS inspired color tokens.
+/// Dark cinema + subtle Nothing accent color tokens.
 abstract final class NothingColors {
-  static const Color bg = Color(0xFF000000);
-  static const Color surface = Color(0xFF0B0B0D);
-  static const Color card = Color(0xFF141417);
-  static const Color border = Color(0xFF28282D);
-  static const Color textPrimary = Color(0xFFF5F5F7);
-  static const Color textMuted = Color(0xFF8E8E93);
-  static const Color red = Color(0xFFD71921);
-  static const Color redSoft = Color(0x33D71921);
+  static const Color bg = Color(0xFF07070A);
+  static const Color surface = Color(0xFF101015);
+  static const Color card = Color(0xFF16161D);
+  static const Color cardHover = Color(0xFF1E1E27);
+  static const Color border = Color(0xFF262630);
+  static const Color textPrimary = Color(0xFFF4F4F6);
+  static const Color textMuted = Color(0xFF9494A3);
+  static const Color red = Color(0xFFE11D2E);
+  static const Color redSoft = Color(0x28E11D2E);
 }
 
 abstract final class NothingTheme {
@@ -29,76 +30,31 @@ abstract final class NothingTheme {
       colorScheme: scheme,
       scaffoldBackgroundColor: NothingColors.bg,
       canvasColor: NothingColors.bg,
-      fontFamily: 'monospace',
       appBarTheme: const AppBarTheme(
         backgroundColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
         titleTextStyle: TextStyle(
-          fontFamily: 'monospace',
-          fontSize: 16,
+          fontSize: 18,
           fontWeight: FontWeight.w700,
-          letterSpacing: 2.0,
+          letterSpacing: -0.2,
           color: NothingColors.textPrimary,
         ),
       ),
       dividerColor: NothingColors.border,
-      sliderTheme: SliderThemeData(
+      sliderTheme: const SliderThemeData(
         activeTrackColor: NothingColors.red,
         inactiveTrackColor: NothingColors.border,
         thumbColor: NothingColors.textPrimary,
         overlayColor: NothingColors.redSoft,
         trackHeight: 3,
-        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+        thumbShape: RoundSliderThumbShape(enabledThumbRadius: 6),
       ),
     );
   }
 }
 
-/// Subtle Nothing-style dotted matrix background.
-class DotGridBackground extends StatelessWidget {
-  final Widget child;
-  final double spacing;
-
-  const DotGridBackground({
-    super.key,
-    required this.child,
-    this.spacing = 22,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return CustomPaint(
-      painter: _DotGridPainter(spacing: spacing),
-      child: child,
-    );
-  }
-}
-
-class _DotGridPainter extends CustomPainter {
-  final double spacing;
-
-  const _DotGridPainter({required this.spacing});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = const Color(0xFF1F1F24)
-      ..style = PaintingStyle.fill;
-
-    for (double y = spacing / 2; y < size.height; y += spacing) {
-      for (double x = spacing / 2; x < size.width; x += spacing) {
-        canvas.drawCircle(Offset(x, y), 1.0, paint);
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _DotGridPainter oldDelegate) =>
-      oldDelegate.spacing != spacing;
-}
-
-/// Crisp Nothing-style pill chip with optional red active state.
+/// Clean filter / action pill chip.
 class NothingPill extends StatelessWidget {
   final String label;
   final IconData? icon;
@@ -133,14 +89,14 @@ class NothingPill extends StatelessWidget {
 
     return Material(
       color: bgColor,
-      borderRadius: BorderRadius.circular(999),
+      borderRadius: BorderRadius.circular(12),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(12),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
+            borderRadius: BorderRadius.circular(12),
             border: Border.all(color: borderColor, width: 1),
           ),
           child: Row(
@@ -153,10 +109,8 @@ class NothingPill extends StatelessWidget {
               Text(
                 label,
                 style: TextStyle(
-                  fontFamily: 'monospace',
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 1.1,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
                   color: fgColor,
                 ),
               ),
@@ -168,7 +122,7 @@ class NothingPill extends StatelessWidget {
   }
 }
 
-/// Dotted matrix indicator LED used in headers and status bars.
+/// Minimal indicator dot used for live status and selections.
 class NothingStatusLed extends StatelessWidget {
   final bool active;
   final Color? color;
@@ -179,13 +133,13 @@ class NothingStatusLed extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = color ?? (active ? NothingColors.red : NothingColors.textMuted);
     return Container(
-      width: 8,
-      height: 8,
+      width: 7,
+      height: 7,
       decoration: BoxDecoration(
         color: c,
         shape: BoxShape.circle,
         boxShadow: active
-            ? [BoxShadow(color: c.withValues(alpha: 0.6), blurRadius: 6)]
+            ? [BoxShadow(color: c.withValues(alpha: 0.55), blurRadius: 6)]
             : null,
       ),
     );

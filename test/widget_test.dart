@@ -110,15 +110,17 @@ void main() {
     expect(release.genres, ['приключения', 'фэнтези']);
   });
 
-  testWidgets('NothingAnimeApp renders Nothing OS header and tabs',
+  testWidgets('NothingAnimeApp renders clean catalog-only home screen',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const NothingAnimeApp());
     await tester.pump();
 
-    expect(find.text('NOTHING//ANIME'), findsOneWidget);
-    expect(find.text('LIBRARY'), findsOneWidget);
-    expect(find.text('CATALOG'), findsOneWidget);
-    expect(find.text('SHADERS'), findsOneWidget);
+    expect(find.text('NothingAnime'), findsOneWidget);
+    expect(find.text('Все'), findsOneWidget);
+    expect(find.text('AniLibria'), findsOneWidget);
+    expect(find.text('AniVost'), findsOneWidget);
+    expect(find.text('LIBRARY'), findsNothing);
+    expect(find.text('SHADERS'), findsNothing);
   });
 }
