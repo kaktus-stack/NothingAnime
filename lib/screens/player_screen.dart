@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../services/anilibria_service.dart';
 import '../services/library_service.dart';
 import '../services/shader_manager.dart';
 import '../theme/nothing_theme.dart';
@@ -12,11 +13,19 @@ import '../theme/nothing_theme.dart';
 class PlayerScreen extends StatefulWidget {
   final String title;
   final String source;
+  final String? releaseTitle;
+  final List<AniLibriaEpisode>? episodes;
+  final int initialEpisodeIndex;
+  final AniLibriaQuality initialQuality;
 
   const PlayerScreen({
     super.key,
     required this.title,
     required this.source,
+    this.releaseTitle,
+    this.episodes,
+    this.initialEpisodeIndex = 0,
+    this.initialQuality = AniLibriaQuality.q1080,
   });
 
   @override
@@ -33,9 +42,36 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   UpscalePreset _upscale = ShaderManager.instance.defaultUpscale;
   AsciiMode _ascii = ShaderManager.instance.defaultAscii;
+  late int _episodeIndex = widget.initialEpisodeIndex;
+  late AniLibriaQuality _quality = widget.initialQuality;
+  late String _activeSource = widget.source;
   bool _restoredPosition = false;
+  Duration? _pendingRestorePosition;
   Timer? _progressTimer;
   StreamSubscription<Duration>? _durSub;
+  StreamSubscription<bool>? _completedSub;
+  bool _advancingEpisode = false;
+
+  AniLibriaEpisode? get _currentEpisode {
+    final eps = widget.episodes;
+    if (eps == null || _episodeIndex < 0 || _episodeIndex >= eps.length) {
+      return null;
+    }
+    return eps[_episodeIndex];
+  }
+
+  String get _activeProgressKey => _currentEpisode != null
+      ? 'anilibria_ep_${_currentEpisode!.id}'
+      : _activeSource;
+
+  String get _displayTitle {
+    final ep = _currentEpisode;
+    if (ep != null) {
+      final prefix = widget.releaseTitle ?? widget.title;
+      return '$prefix // EP ${ep.ordinalLabel}';
+    }
+    return widget.title;
+  }
 
   @override
   void initState() {
@@ -50,26 +86,110 @@ class _PlayerScreenState extends State<PlayerScreen> {
       ascii: _ascii,
     );
 
-    final saved = await LibraryService.instance.getProgress(widget.source);
     _durSub = _player.stream.duration.listen((dur) {
-      if (!_restoredPosition && dur.inSeconds > 15 && saved != null) {
+      final restore = _pendingRestorePosition;
+      if (!_restoredPosition && dur.inSeconds > 15 && restore != null) {
         _restoredPosition = true;
-        final target = Duration(milliseconds: saved.positionMs);
-        if (target.inSeconds > 5 && target < dur - const Duration(seconds: 10)) {
-          _player.seek(target);
+        _pendingRestorePosition = null;
+        if (restore.inSeconds > 5 &&
+            restore < dur - const Duration(seconds: 10)) {
+          _player.seek(restore);
         }
       }
     });
 
-    await _player.open(Media(widget.source));
+    _completedSub = _player.stream.completed.listen((completed) {
+      if (!completed || _advancingEpisode) return;
+      final eps = widget.episodes;
+      if (eps != null && _episodeIndex + 1 < eps.length) {
+        _advancingEpisode = true;
+        _switchEpisode(_episodeIndex + 1).whenComplete(() {
+          _advancingEpisode = false;
+        });
+      }
+    });
+
+    final initialEp = _currentEpisode;
+    if (initialEp != null) {
+      final resolved = initialEp.resolveStream(_quality);
+      if (resolved != null) {
+        _quality = resolved.quality;
+        _activeSource = resolved.url;
+      }
+    }
+
+    await _openCurrentMedia();
 
     _progressTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       LibraryService.instance.saveProgress(
-        widget.source,
+        _activeProgressKey,
         _player.state.position,
         _player.state.duration,
       );
     });
+  }
+
+  Future<void> _openCurrentMedia({Duration? exactPosition}) async {
+    _restoredPosition = false;
+    if (exactPosition != null) {
+      _pendingRestorePosition = exactPosition;
+    } else {
+      final saved = await LibraryService.instance.getProgress(_activeProgressKey);
+      _pendingRestorePosition = saved != null
+          ? Duration(milliseconds: saved.positionMs)
+          : null;
+    }
+
+    if (_currentEpisode != null) {
+      await LibraryService.instance.addRecentStream(_displayTitle, _activeSource);
+    }
+
+    await _player.open(Media(_activeSource));
+  }
+
+  Future<void> _switchEpisode(int nextIndex) async {
+    final eps = widget.episodes;
+    if (eps == null || nextIndex < 0 || nextIndex >= eps.length) return;
+
+    await LibraryService.instance.saveProgress(
+      _activeProgressKey,
+      _player.state.position,
+      _player.state.duration,
+    );
+
+    final nextEp = eps[nextIndex];
+    final resolved = nextEp.resolveStream(_quality);
+    if (resolved == null) return;
+
+    if (!mounted) return;
+    setState(() {
+      _episodeIndex = nextIndex;
+      _quality = resolved.quality;
+      _activeSource = resolved.url;
+    });
+
+    await _openCurrentMedia();
+  }
+
+  Future<String?> _cycleQuality() async {
+    final ep = _currentEpisode;
+    if (ep == null) return null;
+    final available = ep.availableQualities;
+    if (available.length <= 1) return _quality.label;
+
+    final idx = available.indexOf(_quality);
+    final next = available[(idx + 1) % available.length];
+    final resolved = ep.resolveStream(next);
+    if (resolved == null) return null;
+
+    final currentPos = _player.state.position;
+    setState(() {
+      _quality = resolved.quality;
+      _activeSource = resolved.url;
+    });
+    await AniLibriaService.instance.savePreferredQuality(resolved.quality);
+    await _openCurrentMedia(exactPosition: currentPos);
+    return resolved.quality.label;
   }
 
   Future<void> _cycleAscii() async {
@@ -102,8 +222,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
   void dispose() {
     _progressTimer?.cancel();
     _durSub?.cancel();
+    _completedSub?.cancel();
     LibraryService.instance.saveProgress(
-      widget.source,
+      _activeProgressKey,
       _player.state.position,
       _player.state.duration,
     );
@@ -121,9 +242,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
         controls: (videoState) => _NothingPlayerOverlay(
           videoState: videoState,
           player: _player,
-          title: widget.title,
+          title: _displayTitle,
           upscale: _upscale,
           ascii: _ascii,
+          episodes: widget.episodes,
+          episodeIndex: _episodeIndex,
+          quality: _currentEpisode != null ? _quality : null,
+          onSelectEpisode: _switchEpisode,
+          onCycleQuality: _currentEpisode != null ? _cycleQuality : null,
           onCycleAscii: _cycleAscii,
           onCycleUpscale: _cycleUpscale,
           onExit: () => Navigator.of(context).maybePop(),
@@ -139,6 +265,11 @@ class _NothingPlayerOverlay extends StatefulWidget {
   final String title;
   final UpscalePreset upscale;
   final AsciiMode ascii;
+  final List<AniLibriaEpisode>? episodes;
+  final int episodeIndex;
+  final AniLibriaQuality? quality;
+  final Future<void> Function(int index) onSelectEpisode;
+  final Future<String?> Function()? onCycleQuality;
   final Future<void> Function() onCycleAscii;
   final Future<void> Function() onCycleUpscale;
   final VoidCallback onExit;
@@ -149,6 +280,11 @@ class _NothingPlayerOverlay extends StatefulWidget {
     required this.title,
     required this.upscale,
     required this.ascii,
+    required this.episodes,
+    required this.episodeIndex,
+    required this.quality,
+    required this.onSelectEpisode,
+    required this.onCycleQuality,
     required this.onCycleAscii,
     required this.onCycleUpscale,
     required this.onExit,
@@ -196,6 +332,47 @@ class _NothingPlayerOverlayState extends State<_NothingPlayerOverlay> {
     _toastTimer = Timer(const Duration(milliseconds: 1400), () {
       if (mounted) setState(() => _toastText = null);
     });
+  }
+
+  AniLibriaEpisode? get _currentEpisode {
+    final eps = widget.episodes;
+    if (eps == null ||
+        widget.episodeIndex < 0 ||
+        widget.episodeIndex >= eps.length) {
+      return null;
+    }
+    return eps[widget.episodeIndex];
+  }
+
+  bool get _hasPrevEpisode => widget.episodes != null && widget.episodeIndex > 0;
+
+  bool get _hasNextEpisode =>
+      widget.episodes != null &&
+      widget.episodeIndex + 1 < widget.episodes!.length;
+
+  Future<void> _skipOpOrDefault() async {
+    final ep = _currentEpisode;
+    final posSec = widget.player.state.position.inSeconds;
+    if (ep != null &&
+        ep.hasOpeningRange &&
+        posSec >= ep.openingStart! &&
+        posSec < ep.openingStop! - 1) {
+      await widget.player.seek(Duration(seconds: ep.openingStop!));
+      _showToast('SKIPPED OP');
+      _restartHideTimer();
+      return;
+    }
+    if (ep != null &&
+        ep.hasEndingRange &&
+        posSec >= ep.endingStart! &&
+        posSec < ep.endingStop! - 1 &&
+        _hasNextEpisode) {
+      await widget.onSelectEpisode(widget.episodeIndex + 1);
+      _showToast('NEXT EPISODE');
+      _restartHideTimer();
+      return;
+    }
+    await _seekBy(const Duration(seconds: 85));
   }
 
   Future<void> _seekBy(Duration delta) async {
@@ -250,7 +427,28 @@ class _NothingPlayerOverlayState extends State<_NothingPlayerOverlay> {
           return KeyEventResult.handled;
         }
         if (key == LogicalKeyboardKey.keyS) {
-          _seekBy(const Duration(seconds: 85));
+          _skipOpOrDefault();
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.keyQ && widget.onCycleQuality != null) {
+          widget.onCycleQuality!().then((label) {
+            if (mounted && label != null) _showToast('QUALITY // $label');
+          });
+          _restartHideTimer();
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.keyN && _hasNextEpisode) {
+          widget.onSelectEpisode(widget.episodeIndex + 1).then((_) {
+            if (mounted) _showToast('NEXT EPISODE');
+          });
+          _restartHideTimer();
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.keyP && _hasPrevEpisode) {
+          widget.onSelectEpisode(widget.episodeIndex - 1).then((_) {
+            if (mounted) _showToast('PREV EPISODE');
+          });
+          _restartHideTimer();
           return KeyEventResult.handled;
         }
         if (key == LogicalKeyboardKey.keyF) {
@@ -383,6 +581,12 @@ class _NothingPlayerOverlayState extends State<_NothingPlayerOverlay> {
             ),
           ),
           const SizedBox(width: 8),
+          if (widget.episodes != null && widget.episodes!.length > 1)
+            IconButton(
+              tooltip: 'Episodes',
+              icon: const Icon(Icons.playlist_play, color: NothingColors.textPrimary),
+              onPressed: () => _openEpisodesSheet(context),
+            ),
           _buildTrackButton(context),
           IconButton(
             tooltip: 'Fullscreen (F)',
@@ -480,6 +684,15 @@ class _NothingPlayerOverlayState extends State<_NothingPlayerOverlay> {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (_hasPrevEpisode)
+                    IconButton(
+                      tooltip: 'Prev Episode (P)',
+                      onPressed: () {
+                        widget.onSelectEpisode(widget.episodeIndex - 1);
+                        _restartHideTimer();
+                      },
+                      icon: const Icon(Icons.skip_previous),
+                    ),
                   IconButton(
                     tooltip: '-10s (Left)',
                     onPressed: () => _seekBy(const Duration(seconds: -10)),
@@ -514,18 +727,39 @@ class _NothingPlayerOverlayState extends State<_NothingPlayerOverlay> {
                     onPressed: () => _seekBy(const Duration(seconds: 10)),
                     icon: const Icon(Icons.forward_10),
                   ),
+                  if (_hasNextEpisode)
+                    IconButton(
+                      tooltip: 'Next Episode (N)',
+                      onPressed: () {
+                        widget.onSelectEpisode(widget.episodeIndex + 1);
+                        _restartHideTimer();
+                      },
+                      icon: const Icon(Icons.skip_next),
+                    ),
                   const SizedBox(width: 4),
-                  NothingPill(
-                    label: '+85S OP',
-                    onTap: () => _seekBy(const Duration(seconds: 85)),
-                  ),
+                  _buildSmartSkipPill(),
                 ],
               ),
 
-              // Quick Shader & Speed Pills
-              Row(
-                mainAxisSize: MainAxisSize.min,
+              // Quick Quality, Shader & Speed Pills
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
+                  if (widget.quality != null && widget.onCycleQuality != null)
+                    NothingPill(
+                      label: widget.quality!.label,
+                      icon: Icons.hd_outlined,
+                      active: widget.quality == AniLibriaQuality.q1080,
+                      onTap: () async {
+                        final label = await widget.onCycleQuality!();
+                        _restartHideTimer();
+                        if (mounted && label != null) {
+                          _showToast('QUALITY // $label');
+                        }
+                      },
+                    ),
                   NothingPill(
                     label: widget.ascii == AsciiMode.off
                         ? 'ASCII: OFF'
@@ -541,7 +775,6 @@ class _NothingPlayerOverlayState extends State<_NothingPlayerOverlay> {
                       }
                     },
                   ),
-                  const SizedBox(width: 8),
                   NothingPill(
                     label: 'UP: ${widget.upscale.shortLabel}',
                     icon: Icons.auto_awesome,
@@ -555,7 +788,6 @@ class _NothingPlayerOverlayState extends State<_NothingPlayerOverlay> {
                       }
                     },
                   ),
-                  const SizedBox(width: 8),
                   _buildSpeedPill(),
                 ],
               ),
@@ -564,6 +796,78 @@ class _NothingPlayerOverlayState extends State<_NothingPlayerOverlay> {
         ],
       ),
     );
+  }
+
+  Widget _buildSmartSkipPill() {
+    final ep = _currentEpisode;
+    if (ep == null || (!ep.hasOpeningRange && !ep.hasEndingRange)) {
+      return NothingPill(
+        label: '+85S OP',
+        onTap: () => _seekBy(const Duration(seconds: 85)),
+      );
+    }
+
+    return StreamBuilder<Duration>(
+      stream: widget.player.stream.position,
+      initialData: widget.player.state.position,
+      builder: (context, snap) {
+        final posSec = (snap.data ?? Duration.zero).inSeconds;
+        final inOpening = ep.hasOpeningRange &&
+            posSec >= ep.openingStart! &&
+            posSec < ep.openingStop! - 1;
+        final inEnding = ep.hasEndingRange &&
+            posSec >= ep.endingStart! &&
+            posSec < ep.endingStop! - 1 &&
+            _hasNextEpisode;
+
+        if (inOpening) {
+          return NothingPill(
+            label: 'SKIP OP',
+            icon: Icons.fast_forward,
+            active: true,
+            accentRed: true,
+            onTap: _skipOpOrDefault,
+          );
+        }
+        if (inEnding) {
+          return NothingPill(
+            label: 'NEXT EP',
+            icon: Icons.skip_next,
+            active: true,
+            accentRed: true,
+            onTap: _skipOpOrDefault,
+          );
+        }
+        return NothingPill(
+          label: '+85S OP',
+          onTap: () => _seekBy(const Duration(seconds: 85)),
+        );
+      },
+    );
+  }
+
+  void _openEpisodesSheet(BuildContext context) {
+    final eps = widget.episodes;
+    if (eps == null || eps.isEmpty) return;
+    _hideTimer?.cancel();
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: NothingColors.surface,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        side: BorderSide(color: NothingColors.border),
+      ),
+      builder: (ctx) => _EpisodePickerSheet(
+        episodes: eps,
+        currentIndex: widget.episodeIndex,
+        onSelect: (index) async {
+          Navigator.pop(ctx);
+          await widget.onSelectEpisode(index);
+          _restartHideTimer();
+        },
+      ),
+    ).whenComplete(_restartHideTimer);
   }
 
   Widget _buildSpeedPill() {
@@ -687,6 +991,93 @@ class _TrackPickerSheet extends StatelessWidget {
               },
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _EpisodePickerSheet extends StatelessWidget {
+  final List<AniLibriaEpisode> episodes;
+  final int currentIndex;
+  final ValueChanged<int> onSelect;
+
+  const _EpisodePickerSheet({
+    required this.episodes,
+    required this.currentIndex,
+    required this.onSelect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.65,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '[ EPISODES // ${episodes.length} ]',
+                style: const TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.5,
+                  color: NothingColors.textMuted,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: episodes.length,
+                  separatorBuilder: (_, _) => const Divider(height: 1),
+                  itemBuilder: (ctx, i) {
+                    final ep = episodes[i];
+                    final selected = i == currentIndex;
+                    return ListTile(
+                      dense: true,
+                      enabled: ep.hasStream,
+                      leading: NothingStatusLed(
+                        active: selected,
+                        color: selected ? NothingColors.red : NothingColors.border,
+                      ),
+                      title: Text(
+                        ep.displayTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 12,
+                          fontWeight:
+                              selected ? FontWeight.w700 : FontWeight.w500,
+                          color: ep.hasStream
+                              ? NothingColors.textPrimary
+                              : NothingColors.textMuted,
+                        ),
+                      ),
+                      trailing: Text(
+                        ep.availableQualities.isEmpty
+                            ? 'NO HLS'
+                            : ep.availableQualities.first.label,
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 10,
+                          color: NothingColors.textMuted,
+                        ),
+                      ),
+                      onTap: ep.hasStream ? () => onSelect(i) : null,
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

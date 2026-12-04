@@ -1,7 +1,7 @@
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../services/anilist_service.dart';
+import '../services/anilibria_service.dart';
 import '../services/library_service.dart';
 import '../services/shader_manager.dart';
 import '../theme/nothing_theme.dart';
@@ -45,7 +45,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildHeader() {
-    const titles = ['LIBRARY', 'ANILIST', 'SHADER LAB'];
+    const titles = ['LIBRARY', 'ANILIBRIA', 'SHADER LAB'];
     return Container(
       padding: const EdgeInsets.fromLTRB(20, 14, 20, 12),
       decoration: const BoxDecoration(
@@ -516,19 +516,41 @@ class _DiscoverTab extends StatefulWidget {
 }
 
 class _DiscoverTabState extends State<_DiscoverTab> {
-  final _service = AniListService();
+  static const _types = <String>[
+    'TV',
+    'MOVIE',
+    'OVA',
+    'ONA',
+    'SPECIAL',
+    'WEB',
+  ];
+
+  final _service = AniLibriaService.instance;
   final _searchCtrl = TextEditingController();
-  List<AnimeMetadata> _items = const [];
+  final _scrollCtrl = ScrollController();
+
+  List<AniLibriaRelease> _items = const [];
+  List<AniLibriaGenre> _genres = const [];
+  AniLibriaSort _sort = AniLibriaSort.fresh;
+  AniLibriaGenre? _selectedGenre;
+  String? _selectedType;
+  bool _ongoingOnly = false;
+
+  int _currentPage = 1;
+  int _totalPages = 1;
+  int _totalItems = 0;
   bool _loading = false;
+  bool _loadingMore = false;
   bool _hasLoaded = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    _scrollCtrl.addListener(_onScroll);
     if (widget.active) {
       _hasLoaded = true;
-      _load();
+      _loadInitial();
     }
   }
 
@@ -537,35 +559,206 @@ class _DiscoverTabState extends State<_DiscoverTab> {
     super.didUpdateWidget(oldWidget);
     if (widget.active && !_hasLoaded) {
       _hasLoaded = true;
-      _load();
+      _loadInitial();
     }
   }
 
   @override
   void dispose() {
+    _scrollCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _load([String? query]) async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  void _onScroll() {
+    if (_loading || _loadingMore || _currentPage >= _totalPages) return;
+    if (_scrollCtrl.position.pixels >=
+        _scrollCtrl.position.maxScrollExtent - 360) {
+      _loadNextPage();
+    }
+  }
+
+  Future<void> _loadInitial() async {
+    _loadGenresIfNeeded();
+    await _load(reset: true);
+  }
+
+  Future<void> _loadGenresIfNeeded() async {
+    if (_genres.isNotEmpty) return;
     try {
-      final list = await _service.fetchAnime(search: query);
+      final list = await _service.fetchGenres();
+      if (mounted) setState(() => _genres = list);
+    } catch (_) {
+      // Non-fatal; catalog still works without genres list.
+    }
+  }
+
+  Future<void> _load({bool reset = true}) async {
+    if (reset) {
+      setState(() {
+        _loading = true;
+        _error = null;
+        _currentPage = 1;
+      });
+    } else {
+      setState(() {
+        _loadingMore = true;
+        _error = null;
+      });
+    }
+
+    final targetPage = reset ? 1 : _currentPage + 1;
+    try {
+      final page = await _service.fetchCatalog(
+        search: _searchCtrl.text,
+        page: targetPage,
+        limit: 24,
+        sorting: _sort,
+        genreId: _selectedGenre?.id,
+        type: _selectedType,
+        ongoingOnly: _ongoingOnly,
+      );
       if (!mounted) return;
       setState(() {
-        _items = list;
+        _items = reset ? page.items : [..._items, ...page.items];
+        _currentPage = page.currentPage;
+        _totalPages = page.totalPages;
+        _totalItems = page.total;
         _loading = false;
+        _loadingMore = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _error = e.toString();
         _loading = false;
+        _loadingMore = false;
       });
     }
+  }
+
+  Future<void> _loadNextPage() => _load(reset: false);
+
+  bool get _hasActiveFilters =>
+      _searchCtrl.text.trim().isNotEmpty ||
+      _selectedGenre != null ||
+      _selectedType != null ||
+      _ongoingOnly ||
+      _sort != AniLibriaSort.fresh;
+
+  void _resetFilters() {
+    _searchCtrl.clear();
+    setState(() {
+      _sort = AniLibriaSort.fresh;
+      _selectedGenre = null;
+      _selectedType = null;
+      _ongoingOnly = false;
+    });
+    _load(reset: true);
+  }
+
+  Future<void> _pickGenre() async {
+    await _loadGenresIfNeeded();
+    if (!mounted) return;
+
+    // -1 = explicitly cleared ("ALL GENRES"), null = sheet dismissed without choice.
+    final chosenId = await showModalBottomSheet<int?>(
+      context: context,
+      backgroundColor: NothingColors.surface,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        side: BorderSide(color: NothingColors.border),
+      ),
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(ctx).size.height * 0.65,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Text(
+                      '[ GENRES // ANILIBRIA ]',
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.4,
+                        color: NothingColors.textMuted,
+                      ),
+                    ),
+                    const Spacer(),
+                    NothingPill(
+                      label: 'ALL GENRES',
+                      active: _selectedGenre == null,
+                      accentRed: true,
+                      onTap: () => Navigator.pop(ctx, -1),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final g in _genres)
+                          NothingPill(
+                            label: g.name.toUpperCase(),
+                            active: _selectedGenre?.id == g.id,
+                            accentRed: true,
+                            onTap: () => Navigator.pop(ctx, g.id),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (!mounted || chosenId == null) return;
+    final nextGenre = chosenId == -1
+        ? null
+        : _genres.cast<AniLibriaGenre?>().firstWhere(
+              (g) => g?.id == chosenId,
+              orElse: () => null,
+            );
+    if (nextGenre?.id != _selectedGenre?.id) {
+      setState(() => _selectedGenre = nextGenre);
+      _load(reset: true);
+    }
+  }
+
+  void _cycleSort() {
+    const values = AniLibriaSort.values;
+    final next = values[(_sort.index + 1) % values.length];
+    setState(() => _sort = next);
+    _load(reset: true);
+  }
+
+  void _cycleType() {
+    if (_selectedType == null) {
+      setState(() => _selectedType = _types.first);
+    } else {
+      final idx = _types.indexOf(_selectedType!);
+      setState(() {
+        _selectedType = (idx == -1 || idx + 1 >= _types.length)
+            ? null
+            : _types[idx + 1];
+      });
+    }
+    _load(reset: true);
   }
 
   @override
@@ -573,12 +766,14 @@ class _DiscoverTabState extends State<_DiscoverTab> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(18, 14, 18, 10),
+          padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),
           child: TextField(
             controller: _searchCtrl,
-            onSubmitted: _load,
+            textInputAction: TextInputAction.search,
+            onChanged: (_) => setState(() {}),
+            onSubmitted: (_) => _load(reset: true),
             decoration: InputDecoration(
-              hintText: 'SEARCH ANILIST (E.G. RE:ZERO)...',
+              hintText: 'SEARCH ANILIBRIA (НАЗВАНИЕ / TITLE)...',
               hintStyle: const TextStyle(
                 fontFamily: 'monospace',
                 fontSize: 12,
@@ -587,9 +782,22 @@ class _DiscoverTabState extends State<_DiscoverTab> {
               filled: true,
               fillColor: NothingColors.card,
               prefixIcon: const Icon(Icons.search, size: 18),
-              suffixIcon: IconButton(
-                icon: const Icon(Icons.arrow_forward, size: 18),
-                onPressed: () => _load(_searchCtrl.text),
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_searchCtrl.text.isNotEmpty)
+                    IconButton(
+                      icon: const Icon(Icons.close, size: 17),
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        _load(reset: true);
+                      },
+                    ),
+                  IconButton(
+                    icon: const Icon(Icons.arrow_forward, size: 18),
+                    onPressed: () => _load(reset: true),
+                  ),
+                ],
               ),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(999),
@@ -602,12 +810,61 @@ class _DiscoverTabState extends State<_DiscoverTab> {
             ),
           ),
         ),
+        SizedBox(
+          height: 42,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            children: [
+              NothingPill(
+                label: 'SORT: ${_sort.label}',
+                icon: Icons.sort,
+                active: _sort != AniLibriaSort.fresh,
+                onTap: _cycleSort,
+              ),
+              const SizedBox(width: 8),
+              NothingPill(
+                label: 'ONGOING',
+                icon: Icons.live_tv,
+                active: _ongoingOnly,
+                accentRed: true,
+                onTap: () {
+                  setState(() => _ongoingOnly = !_ongoingOnly);
+                  _load(reset: true);
+                },
+              ),
+              const SizedBox(width: 8),
+              NothingPill(
+                label: _selectedGenre?.name.toUpperCase() ?? 'GENRES',
+                icon: Icons.category_outlined,
+                active: _selectedGenre != null,
+                accentRed: true,
+                onTap: _pickGenre,
+              ),
+              const SizedBox(width: 8),
+              NothingPill(
+                label: _selectedType != null ? 'TYPE: $_selectedType' : 'TYPE: ALL',
+                active: _selectedType != null,
+                onTap: _cycleType,
+              ),
+              if (_hasActiveFilters) ...[
+                const SizedBox(width: 8),
+                NothingPill(
+                  label: 'RESET',
+                  icon: Icons.restart_alt,
+                  onTap: _resetFilters,
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 6),
         Expanded(
           child: _loading
               ? const Center(
                   child: CircularProgressIndicator(color: NothingColors.red),
                 )
-              : _error != null
+              : _error != null && _items.isEmpty
                   ? Center(
                       child: Padding(
                         padding: const EdgeInsets.all(24),
@@ -628,24 +885,99 @@ class _DiscoverTabState extends State<_DiscoverTab> {
                               label: 'RETRY',
                               active: true,
                               accentRed: true,
-                              onTap: () => _load(_searchCtrl.text),
+                              onTap: () => _load(reset: true),
                             ),
                           ],
                         ),
                       ),
                     )
-                  : GridView.builder(
-                      padding: const EdgeInsets.fromLTRB(18, 6, 18, 18),
-                      gridDelegate:
-                          const SliverGridDelegateWithMaxCrossAxisExtent(
-                        maxCrossAxisExtent: 210,
-                        childAspectRatio: 0.64,
-                        crossAxisSpacing: 12,
-                        mainAxisSpacing: 12,
-                      ),
-                      itemCount: _items.length,
-                      itemBuilder: (ctx, i) => _AnimeCard(item: _items[i]),
-                    ),
+                  : _items.isEmpty
+                      ? Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Text(
+                                '[ NO RELEASES FOUND ]',
+                                style: TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 12,
+                                  color: NothingColors.textMuted,
+                                ),
+                              ),
+                              if (_hasActiveFilters) ...[
+                                const SizedBox(height: 12),
+                                NothingPill(
+                                  label: 'CLEAR FILTERS',
+                                  active: true,
+                                  accentRed: true,
+                                  onTap: _resetFilters,
+                                ),
+                              ],
+                            ],
+                          ),
+                        )
+                      : RefreshIndicator(
+                          color: NothingColors.red,
+                          onRefresh: () => _load(reset: true),
+                          child: CustomScrollView(
+                            controller: _scrollCtrl,
+                            slivers: [
+                              SliverPadding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(18, 4, 18, 6),
+                                sliver: SliverToBoxAdapter(
+                                  child: Text(
+                                    'CATALOG // ${_items.length} OF $_totalItems RELEASES',
+                                    style: const TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 10,
+                                      letterSpacing: 1.4,
+                                      color: NothingColors.textMuted,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              SliverPadding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(18, 4, 18, 12),
+                                sliver: SliverGrid(
+                                  gridDelegate:
+                                      const SliverGridDelegateWithMaxCrossAxisExtent(
+                                    maxCrossAxisExtent: 210,
+                                    childAspectRatio: 0.62,
+                                    crossAxisSpacing: 12,
+                                    mainAxisSpacing: 12,
+                                  ),
+                                  delegate: SliverChildBuilderDelegate(
+                                    (ctx, i) => _AnimeCard(item: _items[i]),
+                                    childCount: _items.length,
+                                  ),
+                                ),
+                              ),
+                              SliverToBoxAdapter(
+                                child: Padding(
+                                  padding: const EdgeInsets.only(bottom: 20),
+                                  child: Center(
+                                    child: _loadingMore
+                                        ? const Padding(
+                                            padding: EdgeInsets.all(12),
+                                            child: CircularProgressIndicator(
+                                              color: NothingColors.red,
+                                            ),
+                                          )
+                                        : (_currentPage < _totalPages
+                                            ? NothingPill(
+                                                label: 'LOAD MORE',
+                                                icon: Icons.expand_more,
+                                                onTap: _loadNextPage,
+                                              )
+                                            : const SizedBox.shrink()),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
         ),
       ],
     );
@@ -653,12 +985,19 @@ class _DiscoverTabState extends State<_DiscoverTab> {
 }
 
 class _AnimeCard extends StatelessWidget {
-  final AnimeMetadata item;
+  final AniLibriaRelease item;
 
   const _AnimeCard({required this.item});
 
   @override
   Widget build(BuildContext context) {
+    final poster = item.posterPreviewUrl ?? item.posterUrl;
+    final metaLine = [
+      if (item.episodesTotal != null) '${item.episodesTotal} EP',
+      if (item.year != null) '${item.year}',
+      if (item.typeLabel != null) item.typeLabel!,
+    ].join(' // ');
+
     return Container(
       decoration: BoxDecoration(
         color: NothingColors.card,
@@ -675,9 +1014,9 @@ class _AnimeCard extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  if (item.coverUrl != null)
+                  if (poster != null)
                     Image.network(
-                      item.coverUrl!,
+                      poster,
                       fit: BoxFit.cover,
                       errorBuilder: (_, _, _) => const Center(
                         child: Icon(Icons.broken_image_outlined),
@@ -685,7 +1024,38 @@ class _AnimeCard extends StatelessWidget {
                     )
                   else
                     const Center(child: Icon(Icons.movie_outlined)),
-                  if (item.averageScore != null)
+                  if (item.isOngoing)
+                    Positioned(
+                      top: 8,
+                      left: 8,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xCC000000),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: NothingColors.red),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            NothingStatusLed(active: true),
+                            SizedBox(width: 5),
+                            Text(
+                              'ONGOING',
+                              style: TextStyle(
+                                fontFamily: 'monospace',
+                                fontSize: 9,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (item.ageRatingLabel != null)
                     Positioned(
                       top: 8,
                       right: 8,
@@ -697,13 +1067,13 @@ class _AnimeCard extends StatelessWidget {
                         decoration: BoxDecoration(
                           color: const Color(0xCC000000),
                           borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: NothingColors.red),
+                          border: Border.all(color: NothingColors.border),
                         ),
                         child: Text(
-                          '${item.averageScore}%',
+                          item.ageRatingLabel!,
                           style: const TextStyle(
                             fontFamily: 'monospace',
-                            fontSize: 10,
+                            fontSize: 9,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
@@ -718,7 +1088,7 @@ class _AnimeCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    item.title,
+                    item.mainTitle,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -729,7 +1099,9 @@ class _AnimeCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '${item.episodes ?? "?"} EP // ${item.seasonYear ?? "TBA"}',
+                    metaLine.isEmpty ? 'ANILIBRIA' : metaLine,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontFamily: 'monospace',
                       fontSize: 10,
@@ -754,52 +1126,408 @@ class _AnimeCard extends StatelessWidget {
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
         side: BorderSide(color: NothingColors.border),
       ),
-      builder: (_) => Padding(
-        padding: const EdgeInsets.all(20),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                item.title.toUpperCase(),
-                style: const TextStyle(
-                  fontFamily: 'monospace',
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              if (item.nativeTitle != null) ...[
-                const SizedBox(height: 4),
-                Text(
-                  item.nativeTitle!,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: NothingColors.textMuted,
+      builder: (_) => _AniLibriaReleaseSheet(previewRelease: item),
+    );
+  }
+}
+
+class _AniLibriaReleaseSheet extends StatefulWidget {
+  final AniLibriaRelease previewRelease;
+
+  const _AniLibriaReleaseSheet({required this.previewRelease});
+
+  @override
+  State<_AniLibriaReleaseSheet> createState() => _AniLibriaReleaseSheetState();
+}
+
+class _AniLibriaReleaseSheetState extends State<_AniLibriaReleaseSheet> {
+  AniLibriaRelease? _fullRelease;
+  AniLibriaQuality _quality = AniLibriaQuality.q1080;
+  final Map<String, WatchProgress?> _epProgress = {};
+  bool _loading = true;
+  String? _error;
+
+  AniLibriaRelease get _release => _fullRelease ?? widget.previewRelease;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDetails();
+  }
+
+  Future<void> _loadDetails() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final prefQ = await AniLibriaService.instance.getPreferredQuality();
+      final detail = await AniLibriaService.instance
+          .fetchReleaseDetails(widget.previewRelease.id);
+      final progressMap = await _fetchEpisodesProgress(detail.episodes);
+
+      if (!mounted) return;
+      setState(() {
+        _quality = prefQ;
+        _fullRelease = detail;
+        _epProgress
+          ..clear()
+          ..addAll(progressMap);
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString();
+        _loading = false;
+      });
+    }
+  }
+
+  Future<Map<String, WatchProgress?>> _fetchEpisodesProgress(
+    List<AniLibriaEpisode> episodes,
+  ) async {
+    final map = <String, WatchProgress?>{};
+    for (final ep in episodes) {
+      map[ep.id] = await LibraryService.instance
+          .getProgress('anilibria_ep_${ep.id}');
+    }
+    return map;
+  }
+
+  Future<void> _refreshProgress() async {
+    final eps = _release.episodes;
+    if (eps.isEmpty) return;
+    final map = await _fetchEpisodesProgress(eps);
+    if (!mounted) return;
+    setState(() {
+      _epProgress
+        ..clear()
+        ..addAll(map);
+    });
+  }
+
+  int _recommendedEpisodeIndex(List<AniLibriaEpisode> episodes) {
+    var lastStartedIdx = -1;
+    for (var i = 0; i < episodes.length; i++) {
+      final ep = episodes[i];
+      if (!ep.hasStream) continue;
+      final prog = _epProgress[ep.id];
+      if (prog != null && prog.positionMs > 0) {
+        if (prog.ratio < 0.92) return i;
+        lastStartedIdx = i;
+      }
+    }
+    if (lastStartedIdx >= 0 && lastStartedIdx + 1 < episodes.length) {
+      return lastStartedIdx + 1;
+    }
+    return episodes.indexWhere((e) => e.hasStream);
+  }
+
+  Future<void> _playEpisode(int index) async {
+    final episodes = _release.episodes;
+    if (index < 0 || index >= episodes.length) return;
+    final ep = episodes[index];
+    final resolved = ep.resolveStream(_quality);
+    if (resolved == null || !mounted) return;
+
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PlayerScreen(
+          title: '${_release.mainTitle} // EP ${ep.ordinalLabel}',
+          releaseTitle: _release.mainTitle,
+          source: resolved.url,
+          episodes: episodes,
+          initialEpisodeIndex: index,
+          initialQuality: _quality,
+        ),
+      ),
+    );
+    await _refreshProgress();
+  }
+
+  Future<void> _cycleQuality() async {
+    final next = _quality.next();
+    setState(() => _quality = next);
+    await AniLibriaService.instance.savePreferredQuality(next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final release = _release;
+    final episodes = release.episodes;
+    final recIdx = _recommendedEpisodeIndex(episodes);
+    final poster = release.posterUrl ?? release.posterPreviewUrl;
+
+    return DraggableScrollableSheet(
+      initialChildSize: 0.78,
+      minChildSize: 0.45,
+      maxChildSize: 0.94,
+      expand: false,
+      builder: (ctx, scrollCtrl) => SafeArea(
+        child: ListView(
+          controller: scrollCtrl,
+          padding: const EdgeInsets.all(20),
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (poster != null)
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.network(
+                      poster,
+                      width: 88,
+                      height: 126,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => const SizedBox(
+                        width: 88,
+                        height: 126,
+                        child: Icon(Icons.broken_image_outlined),
+                      ),
+                    ),
+                  ),
+                if (poster != null) const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        release.mainTitle.toUpperCase(),
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      if (release.englishTitle != null &&
+                          release.englishTitle!.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          release.englishTitle!,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: NothingColors.textMuted,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 8),
+                      Text(
+                        [
+                          if (release.typeLabel != null) release.typeLabel!,
+                          if (release.year != null) '${release.year}',
+                          if (release.seasonLabel != null) release.seasonLabel!,
+                          if (release.ageRatingLabel != null)
+                            release.ageRatingLabel!,
+                        ].join(' // '),
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 11,
+                          color: NothingColors.textMuted,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
-              const SizedBox(height: 12),
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (recIdx >= 0)
+                  NothingPill(
+                    label: (_epProgress[episodes[recIdx].id]?.positionMs ?? 0) >
+                            5000
+                        ? 'RESUME EP ${episodes[recIdx].ordinalLabel}'
+                        : 'WATCH EP ${episodes[recIdx].ordinalLabel}',
+                    icon: Icons.play_arrow,
+                    active: true,
+                    accentRed: true,
+                    onTap: () => _playEpisode(recIdx),
+                  ),
+                NothingPill(
+                  label: 'QUALITY: ${_quality.label}',
+                  icon: Icons.hd_outlined,
+                  onTap: _cycleQuality,
+                ),
+              ],
+            ),
+            if (release.genres.isNotEmpty) ...[
+              const SizedBox(height: 14),
               Wrap(
                 spacing: 6,
                 runSpacing: 6,
                 children: [
-                  for (final g in item.genres)
-                    NothingPill(label: g.toUpperCase()),
+                  for (final g in release.genres)
+                    NothingPill(label: g.name.toUpperCase()),
                 ],
               ),
-              if (item.description != null && item.description!.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                Text(
-                  item.description!,
+            ],
+            if (release.description != null &&
+                release.description!.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              Text(
+                release.description!,
+                style: const TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 12,
+                  height: 1.5,
+                  color: NothingColors.textPrimary,
+                ),
+              ),
+            ],
+            const SizedBox(height: 18),
+            Text(
+              '[ EPISODES // ${episodes.length}${release.episodesTotal != null ? " OF ${release.episodesTotal}" : ""} ]',
+              style: const TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.4,
+                color: NothingColors.textMuted,
+              ),
+            ),
+            const SizedBox(height: 10),
+            if (_loading)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(
+                  child: CircularProgressIndicator(color: NothingColors.red),
+                ),
+              )
+            else if (_error != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Column(
+                  children: [
+                    Text(
+                      _error!,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11,
+                        color: NothingColors.textMuted,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    NothingPill(
+                      label: 'RETRY',
+                      active: true,
+                      accentRed: true,
+                      onTap: _loadDetails,
+                    ),
+                  ],
+                ),
+              )
+            else if (episodes.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Text(
+                  'NO EPISODES AVAILABLE FOR STREAMING YET',
+                  style: TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 11,
+                    color: NothingColors.textMuted,
+                  ),
+                ),
+              )
+            else
+              for (var i = 0; i < episodes.length; i++)
+                _EpisodeTile(
+                  episode: episodes[i],
+                  preferredQuality: _quality,
+                  progress: _epProgress[episodes[i].id],
+                  onTap: episodes[i].hasStream ? () => _playEpisode(i) : null,
+                ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EpisodeTile extends StatelessWidget {
+  final AniLibriaEpisode episode;
+  final AniLibriaQuality preferredQuality;
+  final WatchProgress? progress;
+  final VoidCallback? onTap;
+
+  const _EpisodeTile({
+    required this.episode,
+    required this.preferredQuality,
+    required this.progress,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final resolved = episode.resolveStream(preferredQuality);
+    final durationMin = episode.durationSeconds != null
+        ? '${(episode.durationSeconds! / 60).round()}M'
+        : null;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: NothingColors.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: NothingColors.border),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Column(
+            children: [
+              ListTile(
+                dense: true,
+                leading: NothingStatusLed(
+                  active: episode.hasStream,
+                  color: (progress != null && progress!.ratio > 0.9)
+                      ? NothingColors.textMuted
+                      : (episode.hasStream
+                          ? NothingColors.red
+                          : NothingColors.border),
+                ),
+                title: Text(
+                  episode.displayTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     fontFamily: 'monospace',
                     fontSize: 12,
-                    height: 1.5,
-                    color: NothingColors.textPrimary,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-              ],
+                subtitle: Text(
+                  [
+                    if (resolved != null) resolved.quality.label else 'NO HLS',
+                    ?durationMin,
+                    if (episode.hasOpeningRange) 'OP SKIP',
+                  ].join(' // '),
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 10,
+                    color: NothingColors.textMuted,
+                  ),
+                ),
+                trailing: Icon(
+                  episode.hasStream
+                      ? Icons.play_arrow_rounded
+                      : Icons.block_outlined,
+                  color: episode.hasStream
+                      ? NothingColors.textPrimary
+                      : NothingColors.textMuted,
+                ),
+              ),
+              if (progress != null && progress!.ratio > 0.01)
+                LinearProgressIndicator(
+                  value: progress!.ratio,
+                  minHeight: 2,
+                  backgroundColor: NothingColors.border,
+                  valueColor: const AlwaysStoppedAnimation(NothingColors.red),
+                ),
             ],
           ),
         ),
@@ -888,8 +1616,10 @@ class _ShaderLabTabState extends State<_ShaderLabTab> {
               Text(
                 'A        Cycle ASCII (OFF / MONO / COLOR)\n'
                 'U        Cycle Anime4K (OFF / ECO / BALANCED / ULTRA)\n'
+                'Q        Cycle HLS Quality (1080P / 720P / 480P)\n'
+                'N / P    Next / Previous Episode\n'
                 'SPACE    Play / Pause\n'
-                'S        +85s OP Skip\n'
+                'S        Skip OP / +85s\n'
                 'LEFT/RT  Seek -10s / +10s\n'
                 'F        Toggle Fullscreen\n'
                 'M        Mute / Unmute',
