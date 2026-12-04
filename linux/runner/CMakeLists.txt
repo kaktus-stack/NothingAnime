@@ -20,6 +20,10 @@ apply_standard_settings(${BINARY_NAME})
 add_definitions(-DAPPLICATION_ID="${APPLICATION_ID}")
 
 # Add dependency libraries. Add any application-specific dependencies here.
+# Link libgcc_s before libflutter_linux_gtk so libunwind symbols in libluajit
+# (used by system libmpv Lua scripts) resolve to libgcc_s instead of Flutter's
+# bundled unwinder, preventing SIGSEGV during mpv Lua exceptions.
+target_link_libraries(${BINARY_NAME} PRIVATE "-Wl,--no-as-needed" gcc_s "-Wl,--as-needed" dl)
 target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
 

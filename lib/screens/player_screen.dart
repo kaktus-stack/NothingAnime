@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
@@ -36,9 +38,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
   late final Player _player = Player(
     configuration: const PlayerConfiguration(
       title: 'NothingAnime',
+      osc: false,
     ),
   );
-  late final VideoController _controller = VideoController(_player);
+  late final VideoController _controller = VideoController(
+    _player,
+    configuration: VideoControllerConfiguration(
+      enableHardwareAcceleration: true,
+      hwdec: (!kIsWeb && Platform.isAndroid) ? 'mediacodec-copy' : 'auto-copy',
+    ),
+  );
 
   UpscalePreset _upscale = ShaderManager.instance.defaultUpscale;
   AsciiMode _ascii = ShaderManager.instance.defaultAscii;
@@ -50,7 +59,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Timer? _progressTimer;
   StreamSubscription<Duration>? _durSub;
   StreamSubscription<bool>? _completedSub;
+  StreamSubscription<VideoParams>? _videoParamsSub;
+  int _videoW = 0;
+  int _videoH = 0;
   bool _advancingEpisode = false;
+  bool _switchingMedia = false;
+  bool _disposed = false;
 
   CatalogEpisode? get _currentEpisode {
     final eps = widget.episodes;
@@ -85,8 +99,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
       upscale: _upscale,
       ascii: _ascii,
     );
+    if (_disposed || !mounted) return;
 
     _durSub = _player.stream.duration.listen((dur) {
+      if (_disposed || !mounted) return;
       final restore = _pendingRestorePosition;
       if (!_restoredPosition && dur.inSeconds > 15 && restore != null) {
         _restoredPosition = true;
@@ -99,13 +115,31 @@ class _PlayerScreenState extends State<PlayerScreen> {
     });
 
     _completedSub = _player.stream.completed.listen((completed) {
-      if (!completed || _advancingEpisode) return;
+      if (_disposed ||
+          !mounted ||
+          !completed ||
+          _advancingEpisode ||
+          _switchingMedia) {
+        return;
+      }
+      if (_player.state.duration < const Duration(seconds: 5)) return;
       final eps = widget.episodes;
       if (eps != null && _episodeIndex + 1 < eps.length) {
         _advancingEpisode = true;
         _switchEpisode(_episodeIndex + 1).whenComplete(() {
           _advancingEpisode = false;
         });
+      }
+    });
+
+    _videoParamsSub = _player.stream.videoParams.listen((vp) {
+      if (_disposed || !mounted) return;
+      final w = (vp.dw != null && vp.dw! > 0) ? vp.dw! : (vp.w ?? 0);
+      final h = (vp.dh != null && vp.dh! > 0) ? vp.dh! : (vp.h ?? 0);
+      if (w > 0 && h > 0 && (w != _videoW || h != _videoH)) {
+        _videoW = w;
+        _videoH = h;
+        _syncRenderResolution();
       }
     });
 
@@ -119,8 +153,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
 
     await _openCurrentMedia();
+    if (_disposed || !mounted) return;
 
     _progressTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (_disposed || !mounted) return;
       LibraryService.instance.saveProgress(
         _activeProgressKey,
         _player.state.position,
@@ -135,6 +171,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _pendingRestorePosition = exactPosition;
     } else {
       final saved = await LibraryService.instance.getProgress(_activeProgressKey);
+      if (_disposed || !mounted) return;
       _pendingRestorePosition = saved != null
           ? Duration(milliseconds: saved.positionMs)
           : null;
@@ -142,36 +179,44 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
     if (_currentEpisode != null) {
       await LibraryService.instance.addRecentStream(_displayTitle, _activeSource);
+      if (_disposed || !mounted) return;
     }
 
     await _player.open(Media(_activeSource));
   }
 
   Future<void> _switchEpisode(int nextIndex) async {
+    if (_disposed || !mounted || _switchingMedia) return;
     final eps = widget.episodes;
     if (eps == null || nextIndex < 0 || nextIndex >= eps.length) return;
 
-    await LibraryService.instance.saveProgress(
-      _activeProgressKey,
-      _player.state.position,
-      _player.state.duration,
-    );
+    _switchingMedia = true;
+    try {
+      await LibraryService.instance.saveProgress(
+        _activeProgressKey,
+        _player.state.position,
+        _player.state.duration,
+      );
+      if (_disposed || !mounted) return;
 
-    final nextEp = eps[nextIndex];
-    final resolved = nextEp.resolveStream(_quality);
-    if (resolved == null) return;
+      final nextEp = eps[nextIndex];
+      final resolved = nextEp.resolveStream(_quality);
+      if (resolved == null) return;
 
-    if (!mounted) return;
-    setState(() {
-      _episodeIndex = nextIndex;
-      _quality = resolved.quality;
-      _activeSource = resolved.url;
-    });
+      setState(() {
+        _episodeIndex = nextIndex;
+        _quality = resolved.quality;
+        _activeSource = resolved.url;
+      });
 
-    await _openCurrentMedia();
+      await _openCurrentMedia();
+    } finally {
+      _switchingMedia = false;
+    }
   }
 
   Future<String?> _cycleQuality() async {
+    if (_disposed || !mounted || _switchingMedia) return null;
     final ep = _currentEpisode;
     if (ep == null) return null;
     final available = ep.availableQualities;
@@ -182,19 +227,64 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final resolved = ep.resolveStream(next);
     if (resolved == null) return null;
 
-    final currentPos = _player.state.position;
-    setState(() {
-      _quality = resolved.quality;
-      _activeSource = resolved.url;
-    });
-    await StreamQualityPrefs.savePreferred(resolved.quality);
-    await _openCurrentMedia(exactPosition: currentPos);
-    return resolved.quality;
+    _switchingMedia = true;
+    try {
+      final currentPos = _player.state.position;
+      setState(() {
+        _quality = resolved.quality;
+        _activeSource = resolved.url;
+      });
+      await StreamQualityPrefs.savePreferred(resolved.quality);
+      if (_disposed || !mounted) return null;
+      await _openCurrentMedia(exactPosition: currentPos);
+      return resolved.quality;
+    } finally {
+      _switchingMedia = false;
+    }
+  }
+
+  Future<void> _syncRenderResolution() async {
+    if (_disposed || !mounted || kIsWeb) return;
+    if (!(Platform.isLinux || Platform.isWindows || Platform.isMacOS)) return;
+
+    if (_ascii != AsciiMode.off ||
+        _upscale == UpscalePreset.off ||
+        _videoW <= 0 ||
+        _videoH <= 0) {
+      await _controller.setSize(width: null, height: null);
+      return;
+    }
+
+    // Anime4K_Upscale_CNN_x2_* skips execution unless OUTPUT.w / MAIN.w > 1.2.
+    // Scale the offscreen FBO proportionally so the CNN upscaler actually runs
+    // on GPU while preserving exact video aspect ratio.
+    final desiredFactor = _upscale == UpscalePreset.eco ? 1.5 : 2.0;
+    final maxW = _upscale == UpscalePreset.eco ? 2880.0 : 3840.0;
+    final maxH = _upscale == UpscalePreset.eco ? 1620.0 : 2160.0;
+    final capScaleW = maxW / _videoW;
+    final capScaleH = maxH / _videoH;
+    final scale = [desiredFactor, capScaleW, capScaleH].reduce(
+      (a, b) => a < b ? a : b,
+    );
+
+    if (scale <= 1.21) {
+      await _controller.setSize(width: null, height: null);
+      return;
+    }
+
+    final targetW = ((_videoW * scale).round() ~/ 2) * 2;
+    final targetH = ((_videoH * scale).round() ~/ 2) * 2;
+    if (targetW > 0 && targetH > 0) {
+      await _controller.setSize(width: targetW, height: targetH);
+    }
   }
 
   Future<void> _cycleAscii() async {
+    if (_disposed || !mounted) return;
     final next = _ascii.next();
     setState(() => _ascii = next);
+    await _syncRenderResolution();
+    if (_disposed || !mounted) return;
     await ShaderManager.instance.applyToPlayer(
       _player,
       upscale: _upscale,
@@ -203,6 +293,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   Future<void> _cycleUpscale() async {
+    if (_disposed || !mounted) return;
     final next = _upscale.next();
     setState(() {
       _upscale = next;
@@ -211,6 +302,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
         _ascii = AsciiMode.off;
       }
     });
+    await _syncRenderResolution();
+    if (_disposed || !mounted) return;
     await ShaderManager.instance.applyToPlayer(
       _player,
       upscale: _upscale,
@@ -220,9 +313,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   @override
   void dispose() {
+    _disposed = true;
     _progressTimer?.cancel();
     _durSub?.cancel();
     _completedSub?.cancel();
+    _videoParamsSub?.cancel();
     LibraryService.instance.saveProgress(
       _activeProgressKey,
       _player.state.position,

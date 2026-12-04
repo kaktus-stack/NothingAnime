@@ -8,12 +8,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 enum UpscalePreset {
   off('OFF', 'Native video output without upscaling'),
-  eco('ECO', 'Anime4K CNN-S — light sharpening, mobile battery friendly'),
+  eco('ECO', 'Anime4K CNN-S (1.5x GPU) — sharp lines, mobile battery friendly'),
   balanced(
     'BALANCED',
-    'Anime4K CNN-M — sharp lines & de-ringing (ideal for 1.5K / SD 7s Gen 3)',
+    'Anime4K CNN-M (2x GPU) — sharp lines & de-ringing on GPU',
   ),
-  ultra('ULTRA', 'Anime4K CNN-L + Denoise — maximum clarity for desktop GPUs');
+  ultra('ULTRA', 'Anime4K CNN-L + Denoise (2x GPU) — maximum GPU clarity');
 
   final String shortLabel;
   final String description;
@@ -50,23 +50,21 @@ class ShaderManager {
   static const _assetShaders = <String>[
     'assets/shaders/ascii_nothing.glsl',
     'assets/shaders/ascii_color.glsl',
-    'assets/shaders/anime4k/Anime4K_AutoDownscalePre_x2.glsl',
-    'assets/shaders/anime4k/Anime4K_AutoDownscalePre_x4.glsl',
     'assets/shaders/anime4k/Anime4K_Clamp_Highlights.glsl',
     'assets/shaders/anime4k/Anime4K_Restore_CNN_S.glsl',
     'assets/shaders/anime4k/Anime4K_Restore_CNN_M.glsl',
     'assets/shaders/anime4k/Anime4K_Restore_CNN_L.glsl',
     'assets/shaders/anime4k/Anime4K_Upscale_CNN_x2_S.glsl',
     'assets/shaders/anime4k/Anime4K_Upscale_CNN_x2_M.glsl',
-    'assets/shaders/anime4k/Anime4K_Upscale_CNN_x2_L.glsl',
     'assets/shaders/anime4k/Anime4K_Upscale_Denoise_CNN_x2_L.glsl',
   ];
 
   final Map<String, String> _extractedPaths = {};
   bool _initialized = false;
+  Future<void> _applyQueue = Future.value();
 
   UpscalePreset defaultUpscale =
-      Platform.isAndroid || Platform.isIOS
+      !kIsWeb && (Platform.isAndroid || Platform.isIOS)
           ? UpscalePreset.eco
           : UpscalePreset.balanced;
   AsciiMode defaultAscii = AsciiMode.off;
@@ -152,13 +150,10 @@ class ShaderManager {
           'Anime4K_Clamp_Highlights.glsl',
           'Anime4K_Restore_CNN_M.glsl',
           'Anime4K_Upscale_CNN_x2_M.glsl',
-          'Anime4K_AutoDownscalePre_x2.glsl',
         ],
       UpscalePreset.ultra => const <String>[
           'Anime4K_Clamp_Highlights.glsl',
           'Anime4K_Restore_CNN_L.glsl',
-          'Anime4K_Upscale_CNN_x2_L.glsl',
-          'Anime4K_AutoDownscalePre_x2.glsl',
           'Anime4K_Upscale_Denoise_CNN_x2_L.glsl',
         ],
     };
@@ -169,27 +164,44 @@ class ShaderManager {
         .toList(growable: false);
   }
 
-  /// Applies the selected GLSL shader chain to a running media_kit Player.
+  /// Applies the selected GLSL shader chain and GPU decode/sync options to a
+  /// running media_kit Player.
   Future<void> applyToPlayer(
     Player player, {
     required UpscalePreset upscale,
     required AsciiMode ascii,
-  }) async {
-    await init();
+  }) {
+    _applyQueue = _applyQueue.then((_) async {
+      await init();
 
-    final platform = player.platform;
-    if (platform is! NativePlayer) return;
+      final platform = player.platform;
+      if (platform is! NativePlayer) return;
 
-    final chain = resolveShaderChain(upscale: upscale, ascii: ascii);
-    final separator = Platform.isWindows ? ';' : ':';
+      final chain = resolveShaderChain(upscale: upscale, ascii: ascii);
+      final separator = Platform.isWindows ? ';' : ':';
 
-    // On Android, mediacodec_embed bypasses mpv's GLSL pipeline.
-    // When shaders are active, switch to GPU output with mediacodec-copy.
-    if (Platform.isAndroid && chain.isNotEmpty) {
-      await platform.setProperty('hwdec', 'mediacodec-copy');
-      await platform.setProperty('vo', 'gpu');
-    }
+      if (Platform.isAndroid) {
+        await platform.setProperty('hwdec', 'mediacodec-copy');
+        if (chain.isNotEmpty) {
+          await platform.setProperty('vo', 'gpu');
+        }
+      } else if (!kIsWeb) {
+        // Hardware decode to host/EGL-safe frames so GLSL shaders and
+        // isolated EGL contexts never fall back to slow CPU decode or tear.
+        await platform.setProperty('hwdec', 'auto-copy');
+        await platform.setProperty('opengl-glfinish', 'yes');
+        await platform.setProperty(
+          'scale',
+          chain.isNotEmpty ? 'ewa_lanczossharp' : 'spline36',
+        );
+        await platform.setProperty('cscale', 'spline36');
+        await platform.setProperty('dscale', 'mitchell');
+        await platform.setProperty('ytdl', 'no');
+      }
 
-    await platform.setProperty('glsl-shaders', chain.join(separator));
+      await platform.setProperty('glsl-shaders', chain.join(separator));
+    }).catchError((_) {});
+
+    return _applyQueue;
   }
 }

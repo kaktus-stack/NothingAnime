@@ -84,15 +84,9 @@ jobs:
         with:
           channel: stable
           cache: true
+      - uses: android-actions/setup-android@v3
       - name: Accept Android SDK licenses
-        run: |
-          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          for sm in "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager "$SDK_ROOT"/tools/bin/sdkmanager "$(command -v sdkmanager || true)"; do
-            if [ -n "$sm" ] && [ -x "$sm" ]; then
-              yes | "$sm" --licenses >/dev/null || true
-            fi
-          done
-          yes | flutter doctor --android-licenses >/dev/null || true
+        run: yes | sdkmanager --licenses >/dev/null || true
       - run: flutter pub get
       - run: flutter build apk --release
       - run: flutter build apk --release --split-per-abi

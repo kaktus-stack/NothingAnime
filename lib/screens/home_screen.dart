@@ -543,6 +543,7 @@ class _DiscoverTabState extends State<_DiscoverTab> {
   int _currentPage = 1;
   int _totalPages = 1;
   int _totalItems = 0;
+  int _requestSeq = 0;
   bool _loading = false;
   bool _loadingMore = false;
   bool _hasLoaded = false;
@@ -700,9 +701,11 @@ class _DiscoverTabState extends State<_DiscoverTab> {
   }
 
   Future<void> _load({bool reset = true}) async {
+    final seq = ++_requestSeq;
     if (reset) {
       setState(() {
         _loading = true;
+        _loadingMore = false;
         _error = null;
         _currentPage = 1;
       });
@@ -716,7 +719,7 @@ class _DiscoverTabState extends State<_DiscoverTab> {
     final targetPage = reset ? 1 : _currentPage + 1;
     try {
       final page = await _fetchForCurrentSource(targetPage);
-      if (!mounted) return;
+      if (!mounted || seq != _requestSeq) return;
       final existingKeys =
           reset ? <String>{} : _items.map((e) => e.uniqueKey).toSet();
       final appended = reset
@@ -735,7 +738,7 @@ class _DiscoverTabState extends State<_DiscoverTab> {
         _loadingMore = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _requestSeq) return;
       setState(() {
         _error = e.toString();
         _loading = false;
