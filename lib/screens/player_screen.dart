@@ -13,6 +13,9 @@ import '../services/library_service.dart';
 import '../services/shader_manager.dart';
 import '../theme/nothing_theme.dart';
 
+bool get _isMobilePlatform =>
+    !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+
 class PlayerScreen extends StatefulWidget {
   final String title;
   final String source;
@@ -46,7 +49,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _player,
     configuration: VideoControllerConfiguration(
       enableHardwareAcceleration: true,
-      hwdec: (!kIsWeb && Platform.isAndroid) ? 'mediacodec-copy' : 'auto-copy',
+      // Keep null on Android so AndroidVideoController picks its safe default
+      // ('auto-safe') instead of forcing 'mediacodec-copy' without shaders.
+      hwdec: _isMobilePlatform ? null : 'auto-copy',
     ),
   );
 
@@ -56,6 +61,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
   late String _quality = widget.initialQuality;
   late String _activeSource = widget.source;
   BoxFit _fit = BoxFit.contain;
+  bool _landscapeMode = _isMobilePlatform;
+  String? _playbackError;
 
   bool _restoredPosition = false;
   Duration? _pendingRestorePosition;
@@ -63,6 +70,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   StreamSubscription<Duration>? _durSub;
   StreamSubscription<bool>? _completedSub;
   StreamSubscription<VideoParams>? _videoParamsSub;
+  StreamSubscription<String>? _errorSub;
   int _videoW = 0;
   int _videoH = 0;
   bool _advancingEpisode = false;
@@ -92,10 +100,45 @@ class _PlayerScreenState extends State<PlayerScreen> {
   @override
   void initState() {
     super.initState();
+    if (_isMobilePlatform) {
+      _applyMobileSystemUi(landscape: true);
+    }
     _initPlayback();
   }
 
+  Future<void> _applyMobileSystemUi({required bool landscape}) async {
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    await SystemChrome.setPreferredOrientations(
+      landscape
+          ? const [
+              DeviceOrientation.landscapeLeft,
+              DeviceOrientation.landscapeRight,
+            ]
+          : const [
+              DeviceOrientation.portraitUp,
+              DeviceOrientation.portraitDown,
+            ],
+    );
+  }
+
+  Future<void> _restoreSystemUi() async {
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+  }
+
+  Future<void> _toggleMobileOrientation() async {
+    if (!_isMobilePlatform) return;
+    final next = !_landscapeMode;
+    setState(() => _landscapeMode = next);
+    await _applyMobileSystemUi(landscape: next);
+  }
+
   Future<void> _initPlayback() async {
+    // Wait until native/Android VideoController finishes creating its output
+    // surface & mpv properties before applying shaders or opening media.
+    await _controller.platform.future;
+    if (_disposed || !mounted) return;
+
     await ShaderManager.instance.applyToPlayer(
       _player,
       upscale: _upscale,
@@ -105,6 +148,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
     _durSub = _player.stream.duration.listen((dur) {
       if (_disposed || !mounted) return;
+      if (_playbackError != null && dur > Duration.zero) {
+        setState(() => _playbackError = null);
+      }
       final restore = _pendingRestorePosition;
       if (!_restoredPosition && dur.inSeconds > 15 && restore != null) {
         _restoredPosition = true;
@@ -145,6 +191,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
       }
     });
 
+    _errorSub = _player.stream.error.listen((msg) {
+      if (_disposed || !mounted) return;
+      final trimmed = msg.trim();
+      if (trimmed.isNotEmpty) {
+        setState(() => _playbackError = trimmed);
+      }
+    });
+
     final initialEp = _currentEpisode;
     if (initialEp != null) {
       final resolved = initialEp.resolveStream(_quality);
@@ -168,6 +222,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   Future<void> _openCurrentMedia({Duration? exactPosition}) async {
+    if (_playbackError != null && mounted) {
+      setState(() => _playbackError = null);
+    }
     _restoredPosition = false;
     if (exactPosition != null) {
       _pendingRestorePosition = exactPosition;
@@ -268,7 +325,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
       return;
     }
 
-    // Anime4K_Upscale_CNN_x2_* activates when OUTPUT.w / MAIN.w > 1.2.
     final desiredFactor = _upscale == UpscalePreset.eco ? 1.5 : 2.0;
     final maxW = _upscale == UpscalePreset.eco ? 2880.0 : 3840.0;
     final maxH = _upscale == UpscalePreset.eco ? 1620.0 : 2160.0;
@@ -325,6 +381,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _durSub?.cancel();
     _completedSub?.cancel();
     _videoParamsSub?.cancel();
+    _errorSub?.cancel();
+    if (_isMobilePlatform) {
+      _restoreSystemUi();
+    }
     LibraryService.instance.saveProgress(
       _activeProgressKey,
       _player.state.position,
@@ -350,6 +410,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
           upscale: _upscale,
           ascii: _ascii,
           fit: _fit,
+          landscapeMode: _landscapeMode,
+          playbackError: _playbackError,
           episodes: widget.episodes,
           episodeIndex: _episodeIndex,
           quality: _currentEpisode != null ? _quality : null,
@@ -358,12 +420,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
           onCycleQuality: _currentEpisode != null ? _cycleQuality : null,
           onSetShaders: _setShaders,
           onToggleFit: _toggleFit,
+          onToggleOrientation:
+              _isMobilePlatform ? _toggleMobileOrientation : null,
+          onRetry: () => _openCurrentMedia(exactPosition: _player.state.position),
           onExit: () => Navigator.of(context).maybePop(),
         ),
       ),
     );
   }
 }
+
+enum _VerticalGestureKind { brightness, volume }
 
 class _ExpressivePlayerHud extends StatefulWidget {
   final VideoState videoState;
@@ -373,6 +440,8 @@ class _ExpressivePlayerHud extends StatefulWidget {
   final UpscalePreset upscale;
   final AsciiMode ascii;
   final BoxFit fit;
+  final bool landscapeMode;
+  final String? playbackError;
   final List<CatalogEpisode>? episodes;
   final int episodeIndex;
   final String? quality;
@@ -382,6 +451,8 @@ class _ExpressivePlayerHud extends StatefulWidget {
   final Future<void> Function({UpscalePreset? upscale, AsciiMode? ascii})
       onSetShaders;
   final VoidCallback onToggleFit;
+  final Future<void> Function()? onToggleOrientation;
+  final Future<void> Function() onRetry;
   final VoidCallback onExit;
 
   const _ExpressivePlayerHud({
@@ -392,6 +463,8 @@ class _ExpressivePlayerHud extends StatefulWidget {
     required this.upscale,
     required this.ascii,
     required this.fit,
+    required this.landscapeMode,
+    required this.playbackError,
     required this.episodes,
     required this.episodeIndex,
     required this.quality,
@@ -400,6 +473,8 @@ class _ExpressivePlayerHud extends StatefulWidget {
     required this.onCycleQuality,
     required this.onSetShaders,
     required this.onToggleFit,
+    required this.onToggleOrientation,
+    required this.onRetry,
     required this.onExit,
   });
 
@@ -415,9 +490,16 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
   Timer? _hideTimer;
   String? _toastText;
   Timer? _toastTimer;
-  int? _seekBurstSide; // -1 left, +1 right
+  int? _seekBurstSide;
   Timer? _seekBurstTimer;
+
+  // Interactive gesture feedback states
   double? _dragSeconds;
+  double? _swipeSeekStartSec;
+  double? _swipeSeekTargetSec;
+  double _brightness = 1.0; // Software dimmer 0.35..1.0 for night viewing
+  _VerticalGestureKind? _activeVerticalKind;
+  double _activeVerticalValue = 1.0;
 
   @override
   void initState() {
@@ -511,7 +593,9 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
         : (dur > Duration.zero && next > dur ? dur : next);
     await widget.player.seek(clamped);
     _triggerSeekBurst(delta.isNegative ? -1 : 1);
-    _showToast(delta.isNegative ? '${delta.inSeconds} сек' : '+${delta.inSeconds} сек');
+    _showToast(
+      delta.isNegative ? '${delta.inSeconds} сек' : '+${delta.inSeconds} сек',
+    );
     _restartHideTimer();
   }
 
@@ -582,7 +666,7 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
       _restartHideTimer();
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.keyF) {
+    if (key == LogicalKeyboardKey.keyF && !_isMobilePlatform) {
       widget.videoState.toggleFullscreen();
       return KeyEventResult.handled;
     }
@@ -602,17 +686,32 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
   @override
   Widget build(BuildContext context) {
     final isFullscreen = widget.videoState.isFullscreen();
+    final size = MediaQuery.of(context).size;
+    final compact = size.width < 680 || _isMobilePlatform;
+    final narrow = size.width < 430;
 
     return Focus(
       focusNode: _focusNode,
       autofocus: true,
       onKeyEvent: _onKey,
       child: MouseRegion(
-        onHover: (_) => _restartHideTimer(),
+        onHover: (_) {
+          if (!_isMobilePlatform) _restartHideTimer();
+        },
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // Gesture surface: single tap toggles HUD; double tap left/center/right seeks or pauses
+            // Software brightness dimmer for mobile night viewing
+            if (_brightness < 0.99)
+              IgnorePointer(
+                child: Container(
+                  color: Colors.black.withValues(
+                    alpha: (1.0 - _brightness).clamp(0.0, 0.68),
+                  ),
+                ),
+              ),
+
+            // Gesture surface: tap, double tap left/right, swipe seek, vertical volume/brightness
             GestureDetector(
               behavior: HitTestBehavior.translucent,
               onTap: () {
@@ -628,57 +727,188 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
               },
               onDoubleTapDown: (details) {
                 if (_locked) return;
-                final w = MediaQuery.of(context).size.width;
                 final dx = details.localPosition.dx;
-                if (dx < w * 0.34) {
+                if (dx < size.width * 0.34) {
                   _seekBy(const Duration(seconds: -10));
-                } else if (dx > w * 0.66) {
+                } else if (dx > size.width * 0.66) {
                   _seekBy(const Duration(seconds: 10));
                 } else {
                   widget.player.playOrPause();
                   _restartHideTimer();
                 }
               },
+              onHorizontalDragStart: (d) {
+                if (_locked || widget.player.state.duration.inSeconds <= 0) {
+                  return;
+                }
+                final cur = widget.player.state.position.inMilliseconds / 1000.0;
+                setState(() {
+                  _swipeSeekStartSec = cur;
+                  _swipeSeekTargetSec = cur;
+                });
+              },
+              onHorizontalDragUpdate: (d) {
+                if (_locked || _swipeSeekStartSec == null) return;
+                final durSec =
+                    widget.player.state.duration.inMilliseconds / 1000.0;
+                if (durSec <= 0) return;
+                final deltaSec = (d.delta.dx / size.width) * 140.0;
+                setState(() {
+                  _swipeSeekTargetSec =
+                      ((_swipeSeekTargetSec ?? _swipeSeekStartSec!) + deltaSec)
+                          .clamp(0.0, durSec);
+                });
+              },
+              onHorizontalDragEnd: (_) async {
+                final target = _swipeSeekTargetSec;
+                setState(() {
+                  _swipeSeekStartSec = null;
+                  _swipeSeekTargetSec = null;
+                });
+                if (target != null) {
+                  await widget.player.seek(
+                    Duration(milliseconds: (target * 1000).round()),
+                  );
+                }
+              },
+              onVerticalDragStart: (d) {
+                if (_locked) return;
+                final isRight = d.localPosition.dx > size.width * 0.5;
+                setState(() {
+                  _activeVerticalKind = isRight
+                      ? _VerticalGestureKind.volume
+                      : _VerticalGestureKind.brightness;
+                  _activeVerticalValue = isRight
+                      ? (widget.player.state.volume / 100.0).clamp(0.0, 1.0)
+                      : _brightness;
+                });
+              },
+              onVerticalDragUpdate: (d) {
+                if (_locked || _activeVerticalKind == null) return;
+                final delta = -d.delta.dy / (size.height * 0.55);
+                if (_activeVerticalKind == _VerticalGestureKind.volume) {
+                  final next = (_activeVerticalValue + delta).clamp(0.0, 1.0);
+                  setState(() => _activeVerticalValue = next);
+                  widget.player.setVolume(next * 100.0);
+                } else {
+                  final next = (_activeVerticalValue + delta).clamp(0.32, 1.0);
+                  setState(() {
+                    _activeVerticalValue = next;
+                    _brightness = next;
+                  });
+                }
+              },
+              onVerticalDragEnd: (_) {
+                setState(() => _activeVerticalKind = null);
+              },
               child: const SizedBox.expand(),
             ),
 
-            // Live MD3 Expressive Buffering Indicator
-            StreamBuilder<bool>(
-              stream: widget.player.stream.buffering,
-              initialData: widget.player.state.buffering,
-              builder: (context, snap) {
-                final buffering = snap.data ?? false;
-                return IgnorePointer(
-                  child: AnimatedOpacity(
-                    opacity: buffering ? 1.0 : 0.0,
-                    duration: const Duration(milliseconds: 220),
-                    child: Center(
-                      child: buffering
-                          ? Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 22,
-                                vertical: 18,
-                              ),
-                              decoration: BoxDecoration(
-                                color: const Color(0xBB09090D),
-                                borderRadius: BorderRadius.circular(28),
-                                border: Border.all(
-                                  color: NothingColors.border,
+            // Buffering Spinner
+            if (widget.playbackError == null)
+              StreamBuilder<bool>(
+                stream: widget.player.stream.buffering,
+                initialData: widget.player.state.buffering,
+                builder: (context, snap) {
+                  final buffering = snap.data ?? false;
+                  return IgnorePointer(
+                    child: AnimatedOpacity(
+                      opacity: buffering ? 1.0 : 0.0,
+                      duration: const Duration(milliseconds: 220),
+                      child: Center(
+                        child: buffering
+                            ? Container(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: compact ? 18 : 22,
+                                  vertical: compact ? 14 : 18,
                                 ),
-                              ),
-                              child: const ExpressiveMorphLoader(
-                                size: 48,
-                                label: 'Буферизация...',
-                              ),
-                            )
-                          : const SizedBox.shrink(),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xCC09090D),
+                                  borderRadius: BorderRadius.circular(26),
+                                  border: Border.all(
+                                    color: NothingColors.border,
+                                  ),
+                                ),
+                                child: ExpressiveMorphLoader(
+                                  size: compact ? 42 : 48,
+                                  label: 'Буферизация...',
+                                ),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
                     ),
-                  ),
-                );
-              },
-            ),
+                  );
+                },
+              ),
 
-            // Left / Right double-tap seek burst indicators
+            // Stream error card so player never silently freezes
+            if (widget.playbackError != null)
+              Center(
+                child: Container(
+                  constraints: const BoxConstraints(maxWidth: 380),
+                  margin: const EdgeInsets.all(20),
+                  padding: const EdgeInsets.all(20),
+                  decoration: BoxDecoration(
+                    color: const Color(0xEB101017),
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: NothingColors.red),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.error_outline_rounded,
+                        color: NothingColors.red,
+                        size: 36,
+                      ),
+                      const SizedBox(height: 10),
+                      const Text(
+                        'Не удалось воспроизвести поток',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        widget.playbackError!,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: NothingColors.textMuted,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          NothingPill(
+                            label: 'Повторить',
+                            icon: Icons.refresh_rounded,
+                            active: true,
+                            accentRed: true,
+                            onTap: widget.onRetry,
+                          ),
+                          if (widget.quality != null &&
+                              widget.onSelectQuality != null)
+                            NothingPill(
+                              label: 'Качество',
+                              icon: Icons.hd_outlined,
+                              onTap: () => _openQualitySheet(context),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+            // Left / Right double-tap seek flash
             if (_seekBurstSide != null)
               IgnorePointer(
                 child: Align(
@@ -686,19 +916,87 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
                       ? Alignment.centerLeft
                       : Alignment.centerRight,
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 42),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: compact ? 24 : 44,
+                    ),
                     child: _SeekBurstPill(seconds: _seekBurstSide! < 0 ? -10 : 10),
                   ),
                 ),
               ),
 
-            // Main Unlocked HUD (Top + Center + Bottom)
+            // Horizontal swipe scrub preview badge
+            if (_swipeSeekTargetSec != null && _swipeSeekStartSec != null)
+              IgnorePointer(
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 12,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xE80E0E14),
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(color: NothingColors.red),
+                    ),
+                    child: Builder(
+                      builder: (context) {
+                        final delta =
+                            (_swipeSeekTargetSec! - _swipeSeekStartSec!).round();
+                        final deltaLabel =
+                            delta >= 0 ? '+$delta с' : '$delta с';
+                        final posLabel = _fmt(Duration(
+                          milliseconds: (_swipeSeekTargetSec! * 1000).round(),
+                        ));
+                        return Text(
+                          '$posLabel  ($deltaLabel)',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: NothingColors.textPrimary,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+
+            // Vertical gesture volume / brightness HUD
+            if (_activeVerticalKind != null)
+              IgnorePointer(
+                child: Align(
+                  alignment: _activeVerticalKind == _VerticalGestureKind.volume
+                      ? Alignment.centerRight
+                      : Alignment.centerLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 28),
+                    child: _VerticalMeterPill(
+                      icon: _activeVerticalKind == _VerticalGestureKind.volume
+                          ? (_activeVerticalValue <= 0.02
+                              ? Icons.volume_off_rounded
+                              : Icons.volume_up_rounded)
+                          : Icons.brightness_6_rounded,
+                      label: _activeVerticalKind == _VerticalGestureKind.volume
+                          ? '${(_activeVerticalValue * 100).round()}%'
+                          : '${(((_activeVerticalValue - 0.32) / 0.68) * 100).round().clamp(1, 100)}%',
+                      fraction: _activeVerticalKind ==
+                              _VerticalGestureKind.volume
+                          ? _activeVerticalValue
+                          : ((_activeVerticalValue - 0.32) / 0.68)
+                              .clamp(0.0, 1.0),
+                    ),
+                  ),
+                ),
+              ),
+
+            // Main Unlocked HUD
             if (!_locked) ...[
               IgnorePointer(
                 ignoring: !_visible,
                 child: AnimatedOpacity(
                   opacity: _visible ? 1.0 : 0.0,
-                  duration: const Duration(milliseconds: 240),
+                  duration: const Duration(milliseconds: 220),
                   curve: Curves.easeOutCubic,
                   child: Container(
                     decoration: const BoxDecoration(
@@ -707,9 +1005,9 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
                         end: Alignment.bottomCenter,
                         colors: [
                           Color(0xD8050508),
-                          Color(0x18050508),
-                          Color(0x22050508),
-                          Color(0xEB050508),
+                          Color(0x14050508),
+                          Color(0x20050508),
+                          Color(0xEC050508),
                         ],
                         stops: [0.0, 0.28, 0.62, 1.0],
                       ),
@@ -722,18 +1020,23 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
                             offset: _visible
                                 ? Offset.zero
                                 : const Offset(0, -0.18),
-                            duration: const Duration(milliseconds: 260),
+                            duration: const Duration(milliseconds: 240),
                             curve: Curves.easeOutCubic,
-                            child: _buildTopBar(context, isFullscreen),
+                            child: _buildTopBar(
+                              context,
+                              isFullscreen,
+                              compact,
+                              narrow,
+                            ),
                           ),
-                          _buildCenterTransport(context),
+                          _buildCenterTransport(context, compact, narrow),
                           AnimatedSlide(
                             offset: _visible
                                 ? Offset.zero
                                 : const Offset(0, 0.18),
-                            duration: const Duration(milliseconds: 260),
+                            duration: const Duration(milliseconds: 240),
                             curve: Curves.easeOutCubic,
-                            child: _buildBottomDock(context),
+                            child: _buildBottomDock(context, compact),
                           ),
                         ],
                       ),
@@ -742,12 +1045,11 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
                 ),
               ),
             ] else ...[
-              // Locked HUD: only tiny floating unlock pill when tapped
               SafeArea(
                 child: Align(
                   alignment: Alignment.topRight,
                   child: Padding(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(14),
                     child: AnimatedOpacity(
                       opacity: _visible ? 1.0 : 0.0,
                       duration: const Duration(milliseconds: 200),
@@ -770,7 +1072,7 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
               ),
             ],
 
-            // Floating Status Toast
+            // Status Toast
             if (_toastText != null)
               IgnorePointer(
                 child: Align(
@@ -780,24 +1082,21 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
                     child: Container(
                       key: ValueKey(_toastText),
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 9,
+                        horizontal: 16,
+                        vertical: 8,
                       ),
                       decoration: BoxDecoration(
                         color: const Color(0xEC101016),
                         borderRadius: BorderRadius.circular(24),
-                        border: Border.all(color: NothingColors.red, width: 1.2),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.45),
-                            blurRadius: 16,
-                          ),
-                        ],
+                        border: Border.all(
+                          color: NothingColors.red,
+                          width: 1.2,
+                        ),
                       ),
                       child: Text(
                         _toastText!,
                         style: const TextStyle(
-                          fontSize: 13,
+                          fontSize: 12.5,
                           fontWeight: FontWeight.w700,
                           color: NothingColors.textPrimary,
                         ),
@@ -812,23 +1111,39 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
     );
   }
 
-  Widget _buildTopBar(BuildContext context, bool isFullscreen) {
+  Widget _buildTopBar(
+    BuildContext context,
+    bool isFullscreen,
+    bool compact,
+    bool narrow,
+  ) {
+    final btnSize = compact ? 36.0 : 42.0;
+    final iconSize = compact ? 18.0 : 20.0;
+    final gap = compact ? 6.0 : 8.0;
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: EdgeInsets.fromLTRB(
+        compact ? 10 : 16,
+        compact ? 6 : 12,
+        compact ? 10 : 16,
+        0,
+      ),
       child: Row(
         children: [
           _GlassCircleButton(
+            size: btnSize,
+            iconSize: iconSize,
             icon: Icons.arrow_back_rounded,
             tooltip: 'Назад',
             onTap: () {
-              if (isFullscreen) {
+              if (isFullscreen && !_isMobilePlatform) {
                 widget.videoState.exitFullscreen();
               } else {
                 widget.onExit();
               }
             },
           ),
-          const SizedBox(width: 12),
+          SizedBox(width: compact ? 10 : 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -838,81 +1153,119 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
                   widget.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 15.5,
+                  style: TextStyle(
+                    fontSize: compact ? 14 : 15.5,
                     fontWeight: FontWeight.w800,
                     letterSpacing: -0.2,
                     color: NothingColors.textPrimary,
                   ),
                 ),
-                if (widget.subtitle.isNotEmpty) ...[
-                  const SizedBox(height: 2),
+                if (widget.subtitle.isNotEmpty)
                   Text(
                     widget.subtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 12,
+                    style: TextStyle(
+                      fontSize: compact ? 11 : 12,
                       fontWeight: FontWeight.w500,
                       color: NothingColors.textMuted,
                     ),
                   ),
-                ],
               ],
             ),
           ),
-          const SizedBox(width: 8),
+          SizedBox(width: gap),
+          if (!narrow) ...[
+            _GlassCircleButton(
+              size: btnSize,
+              iconSize: iconSize,
+              icon: widget.fit == BoxFit.cover
+                  ? Icons.fit_screen_rounded
+                  : Icons.crop_free_rounded,
+              tooltip:
+                  widget.fit == BoxFit.cover ? 'Вписать' : 'На весь экран',
+              onTap: () {
+                widget.onToggleFit();
+                _showToast(
+                  widget.fit == BoxFit.cover
+                      ? 'Кадр: Вписать'
+                      : 'Кадр: Заполнить',
+                );
+                _restartHideTimer();
+              },
+            ),
+            SizedBox(width: gap),
+          ],
+          if (widget.onToggleOrientation != null && !narrow) ...[
+            _GlassCircleButton(
+              size: btnSize,
+              iconSize: iconSize,
+              icon: Icons.screen_rotation_rounded,
+              tooltip: 'Повернуть экран',
+              onTap: () async {
+                await widget.onToggleOrientation!();
+                _restartHideTimer();
+              },
+            ),
+            SizedBox(width: gap),
+          ],
+          if (!compact &&
+              widget.episodes != null &&
+              widget.episodes!.length > 1) ...[
+            _GlassCircleButton(
+              size: btnSize,
+              iconSize: iconSize,
+              icon: Icons.playlist_play_rounded,
+              tooltip: 'Серии (${widget.episodes!.length})',
+              onTap: () => _openEpisodesSheet(context),
+            ),
+            SizedBox(width: gap),
+          ],
           _GlassCircleButton(
-            icon: widget.fit == BoxFit.cover
-                ? Icons.fit_screen_rounded
-                : Icons.crop_free_rounded,
-            tooltip:
-                widget.fit == BoxFit.cover ? 'Вписать кадр' : 'Заполнить экран',
-            onTap: () {
-              widget.onToggleFit();
-              _showToast(
-                widget.fit == BoxFit.cover ? 'Режим: Вписать' : 'Режим: На весь экран',
-              );
-              _restartHideTimer();
-            },
+            size: btnSize,
+            iconSize: iconSize,
+            icon: Icons.subtitles_outlined,
+            tooltip: 'Озвучка и субтитры',
+            onTap: () => _openTrackSheet(context),
           ),
-          const SizedBox(width: 8),
+          SizedBox(width: gap),
           _GlassCircleButton(
+            size: btnSize,
+            iconSize: iconSize,
             icon: Icons.lock_outline_rounded,
-            tooltip: 'Заблокировать экран',
+            tooltip: 'Блокировка',
             onTap: () {
               setState(() => _locked = true);
               _restartHideTimer();
             },
           ),
-          if (widget.episodes != null && widget.episodes!.length > 1) ...[
-            const SizedBox(width: 8),
+          if (!_isMobilePlatform) ...[
+            SizedBox(width: gap),
             _GlassCircleButton(
-              icon: Icons.playlist_play_rounded,
-              tooltip: 'Серии (${widget.episodes!.length})',
-              onTap: () => _openEpisodesSheet(context),
+              size: btnSize,
+              iconSize: iconSize,
+              icon: isFullscreen
+                  ? Icons.fullscreen_exit_rounded
+                  : Icons.fullscreen_rounded,
+              tooltip: 'Полный экран (F)',
+              onTap: () => widget.videoState.toggleFullscreen(),
             ),
           ],
-          const SizedBox(width: 8),
-          _GlassCircleButton(
-            icon: Icons.subtitles_outlined,
-            tooltip: 'Озвучка и субтитры',
-            onTap: () => _openTrackSheet(context),
-          ),
-          const SizedBox(width: 8),
-          _GlassCircleButton(
-            icon: isFullscreen
-                ? Icons.fullscreen_exit_rounded
-                : Icons.fullscreen_rounded,
-            tooltip: 'Полный экран (F)',
-            onTap: () => widget.videoState.toggleFullscreen(),
-          ),
         ],
       ),
     );
   }
 
-  Widget _buildCenterTransport(BuildContext context) {
+  Widget _buildCenterTransport(
+    BuildContext context,
+    bool compact,
+    bool narrow,
+  ) {
+    final playSize = compact ? (narrow ? 56.0 : 62.0) : 72.0;
+    final seekSize = compact ? (narrow ? 42.0 : 46.0) : 52.0;
+    final epSize = compact ? 40.0 : 46.0;
+    final gap = compact ? (narrow ? 10.0 : 14.0) : 22.0;
+
     return StreamBuilder<bool>(
       stream: widget.player.stream.playing,
       initialData: widget.player.state.playing,
@@ -921,10 +1274,10 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
         return Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (_hasPrevEpisode) ...[
+            if (_hasPrevEpisode && !narrow) ...[
               _GlassCircleButton(
-                size: 46,
-                iconSize: 24,
+                size: epSize,
+                iconSize: compact ? 22 : 24,
                 icon: Icons.skip_previous_rounded,
                 tooltip: 'Предыдущая серия (P)',
                 onTap: () {
@@ -932,17 +1285,16 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
                   _restartHideTimer();
                 },
               ),
-              const SizedBox(width: 12),
+              SizedBox(width: compact ? 8 : 12),
             ],
             _GlassCircleButton(
-              size: 52,
-              iconSize: 26,
+              size: seekSize,
+              iconSize: compact ? 22 : 26,
               icon: Icons.replay_10_rounded,
               tooltip: '-10 сек',
               onTap: () => _seekBy(const Duration(seconds: -10)),
             ),
-            const SizedBox(width: 22),
-            // MD3 Expressive Morphing Squircle-to-Circle Play/Pause Hero Button
+            SizedBox(width: gap),
             Material(
               color: Colors.transparent,
               child: InkWell(
@@ -950,24 +1302,26 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
                   widget.player.playOrPause();
                   _restartHideTimer();
                 },
-                borderRadius: BorderRadius.circular(playing ? 22 : 36),
+                borderRadius: BorderRadius.circular(
+                  playing ? (playSize * 0.31) : (playSize * 0.5),
+                ),
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 260),
                   curve: Curves.easeOutBack,
-                  width: 72,
-                  height: 72,
+                  width: playSize,
+                  height: playSize,
                   decoration: BoxDecoration(
                     color: playing
                         ? NothingColors.textPrimary
                         : NothingColors.red,
-                    borderRadius: BorderRadius.circular(playing ? 22 : 36),
+                    borderRadius: BorderRadius.circular(
+                      playing ? (playSize * 0.31) : (playSize * 0.5),
+                    ),
                     boxShadow: [
                       BoxShadow(
-                        color: (playing
-                                ? Colors.white
-                                : NothingColors.red)
+                        color: (playing ? Colors.white : NothingColors.red)
                             .withValues(alpha: 0.34),
-                        blurRadius: 24,
+                        blurRadius: 22,
                         spreadRadius: 1,
                       ),
                     ],
@@ -976,25 +1330,25 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
                     playing
                         ? Icons.pause_rounded
                         : Icons.play_arrow_rounded,
-                    size: 38,
+                    size: playSize * 0.54,
                     color: playing ? Colors.black : Colors.white,
                   ),
                 ),
               ),
             ),
-            const SizedBox(width: 22),
+            SizedBox(width: gap),
             _GlassCircleButton(
-              size: 52,
-              iconSize: 26,
+              size: seekSize,
+              iconSize: compact ? 22 : 26,
               icon: Icons.forward_10_rounded,
               tooltip: '+10 сек',
               onTap: () => _seekBy(const Duration(seconds: 10)),
             ),
-            if (_hasNextEpisode) ...[
-              const SizedBox(width: 12),
+            if (_hasNextEpisode && !narrow) ...[
+              SizedBox(width: compact ? 8 : 12),
               _GlassCircleButton(
-                size: 46,
-                iconSize: 24,
+                size: epSize,
+                iconSize: compact ? 22 : 24,
                 icon: Icons.skip_next_rounded,
                 tooltip: 'Следующая серия (N)',
                 onTap: () {
@@ -1009,14 +1363,18 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
     );
   }
 
-  Widget _buildBottomDock(BuildContext context) {
+  Widget _buildBottomDock(BuildContext context, bool compact) {
     final ep = _currentEpisode;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 0, 18, 16),
+      padding: EdgeInsets.fromLTRB(
+        compact ? 12 : 18,
+        0,
+        compact ? 12 : 18,
+        compact ? 8 : 16,
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Timeline + Timecodes + Smart Skip row
           StreamBuilder<Duration>(
             stream: widget.player.stream.position,
             initialData: widget.player.state.position,
@@ -1041,6 +1399,7 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
                               ? dur.inMilliseconds / 1000.0
                               : 1.0;
                           final curSec = (_dragSeconds ??
+                                  _swipeSeekTargetSec ??
                                   (pos.inMilliseconds / 1000.0))
                               .clamp(0.0, maxSec);
                           final bufSec =
@@ -1080,18 +1439,17 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
                                   }
                                 },
                               ),
-                              const SizedBox(height: 2),
                               Row(
                                 children: [
                                   Text(
                                     _fmt(Duration(
                                       milliseconds: (curSec * 1000).round(),
                                     )),
-                                    style: const TextStyle(
-                                      fontSize: 12.5,
+                                    style: TextStyle(
+                                      fontSize: compact ? 11.5 : 12.5,
                                       fontWeight: FontWeight.w700,
                                       color: NothingColors.textPrimary,
-                                      fontFeatures: [
+                                      fontFeatures: const [
                                         FontFeature.tabularFigures(),
                                       ],
                                     ),
@@ -1099,17 +1457,17 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
                                   const Text(
                                     ' / ',
                                     style: TextStyle(
-                                      fontSize: 12,
+                                      fontSize: 11.5,
                                       color: NothingColors.textMuted,
                                     ),
                                   ),
                                   Text(
                                     _fmt(dur),
-                                    style: const TextStyle(
-                                      fontSize: 12.5,
+                                    style: TextStyle(
+                                      fontSize: compact ? 11.5 : 12.5,
                                       fontWeight: FontWeight.w500,
                                       color: NothingColors.textMuted,
-                                      fontFeatures: [
+                                      fontFeatures: const [
                                         FontFeature.tabularFigures(),
                                       ],
                                     ),
@@ -1128,91 +1486,105 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
               );
             },
           ),
-          const SizedBox(height: 10),
-
-          // Action Controls Bar
+          SizedBox(height: compact ? 6 : 10),
           Row(
             children: [
-              // Volume Capsule + animated Slider
-              StreamBuilder<double>(
-                stream: widget.player.stream.volume,
-                initialData: widget.player.state.volume,
-                builder: (context, volSnap) {
-                  final vol = (volSnap.data ?? 100.0).clamp(0.0, 100.0);
-                  return Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _GlassCircleButton(
-                        size: 38,
-                        iconSize: 19,
-                        icon: vol <= 0.1
-                            ? Icons.volume_off_rounded
-                            : (vol < 50
-                                ? Icons.volume_down_rounded
-                                : Icons.volume_up_rounded),
-                        tooltip: 'Громкость',
-                        onTap: () {
-                          setState(
-                            () => _showVolumeSlider = !_showVolumeSlider,
-                          );
-                          _restartHideTimer();
-                        },
-                      ),
-                      AnimatedContainer(
-                        duration: const Duration(milliseconds: 220),
-                        curve: Curves.easeOutCubic,
-                        width: _showVolumeSlider ? 120 : 0,
-                        child: _showVolumeSlider
-                            ? Slider(
-                                value: vol,
-                                min: 0,
-                                max: 100,
-                                onChanged: (v) {
-                                  _restartHideTimer();
-                                  widget.player.setVolume(v);
-                                },
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-                    ],
-                  );
-                },
-              ),
-              const Spacer(),
-              Flexible(
-                flex: 8,
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (widget.quality != null &&
-                          widget.onSelectQuality != null) ...[
+              if (!_isMobilePlatform) ...[
+                StreamBuilder<double>(
+                  stream: widget.player.stream.volume,
+                  initialData: widget.player.state.volume,
+                  builder: (context, volSnap) {
+                    final vol = (volSnap.data ?? 100.0).clamp(0.0, 100.0);
+                    return Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _GlassCircleButton(
+                          size: 38,
+                          iconSize: 19,
+                          icon: vol <= 0.1
+                              ? Icons.volume_off_rounded
+                              : (vol < 50
+                                  ? Icons.volume_down_rounded
+                                  : Icons.volume_up_rounded),
+                          tooltip: 'Громкость',
+                          onTap: () {
+                            setState(
+                              () => _showVolumeSlider = !_showVolumeSlider,
+                            );
+                            _restartHideTimer();
+                          },
+                        ),
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOutCubic,
+                          width: _showVolumeSlider ? 120 : 0,
+                          child: _showVolumeSlider
+                              ? Slider(
+                                  value: vol,
+                                  min: 0,
+                                  max: 100,
+                                  onChanged: (v) {
+                                    _restartHideTimer();
+                                    widget.player.setVolume(v);
+                                  },
+                                )
+                              : const SizedBox.shrink(),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+                const Spacer(),
+              ],
+              Expanded(
+                flex: _isMobilePlatform ? 1 : 0,
+                child: Align(
+                  alignment: _isMobilePlatform
+                      ? Alignment.center
+                      : Alignment.centerRight,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (compact &&
+                            widget.episodes != null &&
+                            widget.episodes!.length > 1) ...[
+                          NothingPill(
+                            label: 'Серии',
+                            icon: Icons.playlist_play_rounded,
+                            onTap: () => _openEpisodesSheet(context),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        if (widget.quality != null &&
+                            widget.onSelectQuality != null) ...[
+                          NothingPill(
+                            label: widget.quality!,
+                            icon: Icons.hd_outlined,
+                            active: widget.quality == '1080P' ||
+                                widget.quality == '720P',
+                            onTap: () => _openQualitySheet(context),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
                         NothingPill(
-                          label: widget.quality!,
-                          icon: Icons.hd_outlined,
-                          active: widget.quality == '1080P' ||
-                              widget.quality == '720P',
-                          onTap: () => _openQualitySheet(context),
+                          label: widget.ascii != AsciiMode.off
+                              ? widget.ascii.shortLabel
+                              : 'GPU: ${widget.upscale.shortLabel}',
+                          icon: widget.ascii != AsciiMode.off
+                              ? Icons.terminal_rounded
+                              : Icons.auto_awesome_rounded,
+                          active: widget.ascii != AsciiMode.off ||
+                              widget.upscale != UpscalePreset.off,
+                          accentRed: widget.ascii != AsciiMode.off ||
+                              widget.upscale == UpscalePreset.ultra,
+                          onTap: () => _openShaderSheet(context),
                         ),
                         const SizedBox(width: 8),
+                        _buildSpeedPill(),
                       ],
-                      NothingPill(
-                        label: widget.ascii != AsciiMode.off
-                            ? widget.ascii.shortLabel
-                            : 'GPU: ${widget.upscale.shortLabel}',
-                        icon: widget.ascii != AsciiMode.off
-                            ? Icons.terminal_rounded
-                            : Icons.auto_awesome_rounded,
-                        active: widget.ascii != AsciiMode.off ||
-                            widget.upscale != UpscalePreset.off,
-                        accentRed: widget.ascii != AsciiMode.off ||
-                            widget.upscale == UpscalePreset.ultra,
-                        onTap: () => _openShaderSheet(context),
-                      ),
-                      const SizedBox(width: 8),
-                      _buildSpeedPill(),
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -1288,12 +1660,15 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
     _hideTimer?.cancel();
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(ctx).size.height * 0.85,
+          ),
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
             children: [
               const Text(
                 'Качество потока',
@@ -1330,7 +1705,7 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
       builder: (ctx) => SafeArea(
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(ctx).size.height * 0.78,
+            maxHeight: MediaQuery.of(ctx).size.height * 0.85,
           ),
           child: ListView(
             shrinkWrap: true,
@@ -1416,6 +1791,7 @@ class _ExpressivePlayerHudState extends State<_ExpressivePlayerHud> {
     _hideTimer?.cancel();
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       builder: (ctx) => _TrackPickerSheet(player: widget.player),
     ).whenComplete(_restartHideTimer);
   }
@@ -1478,6 +1854,64 @@ class _GlassCircleButton extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _VerticalMeterPill extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final double fraction;
+
+  const _VerticalMeterPill({
+    required this.icon,
+    required this.label,
+    required this.fraction,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 54,
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xDD101017),
+        borderRadius: BorderRadius.circular(28),
+        border: Border.all(color: NothingColors.border),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 20, color: NothingColors.textPrimary),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 92,
+            width: 6,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: RotatedBox(
+                quarterTurns: 3,
+                child: LinearProgressIndicator(
+                  // ignore: deprecated_member_use
+                  year2023: false,
+                  value: fraction,
+                  backgroundColor: NothingColors.border,
+                  color: NothingColors.red,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: NothingColors.textPrimary,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1580,43 +2014,50 @@ class _TrackPickerSheet extends StatelessWidget {
     final currentSub = player.state.track.subtitle;
 
     return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 18, 20, 22),
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            const Text(
-              'Аудиодорожки',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 10),
-            for (final a in tracks.audio)
-              _ExpressiveSheetTile(
-                title: a.title ?? a.id,
-                subtitle: a.language != null ? 'Язык: ${a.language}' : 'Дорожка',
-                selected: a.id == currentAudio.id,
-                onTap: () {
-                  player.setAudioTrack(a);
-                  Navigator.pop(context);
-                },
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.85,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 22),
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              const Text(
+                'Аудиодорожки',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
               ),
-            const SizedBox(height: 10),
-            const Text(
-              'Субтитры',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 10),
-            for (final s in tracks.subtitle)
-              _ExpressiveSheetTile(
-                title: s.title ?? s.id,
-                subtitle: s.language != null ? 'Язык: ${s.language}' : 'Субтитры',
-                selected: s.id == currentSub.id,
-                onTap: () {
-                  player.setSubtitleTrack(s);
-                  Navigator.pop(context);
-                },
+              const SizedBox(height: 10),
+              for (final a in tracks.audio)
+                _ExpressiveSheetTile(
+                  title: a.title ?? a.id,
+                  subtitle:
+                      a.language != null ? 'Язык: ${a.language}' : 'Дорожка',
+                  selected: a.id == currentAudio.id,
+                  onTap: () {
+                    player.setAudioTrack(a);
+                    Navigator.pop(context);
+                  },
+                ),
+              const SizedBox(height: 10),
+              const Text(
+                'Субтитры',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
               ),
-          ],
+              const SizedBox(height: 10),
+              for (final s in tracks.subtitle)
+                _ExpressiveSheetTile(
+                  title: s.title ?? s.id,
+                  subtitle:
+                      s.language != null ? 'Язык: ${s.language}' : 'Субтитры',
+                  selected: s.id == currentSub.id,
+                  onTap: () {
+                    player.setSubtitleTrack(s);
+                    Navigator.pop(context);
+                  },
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -1639,7 +2080,7 @@ class _EpisodePickerSheet extends StatelessWidget {
     return SafeArea(
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxHeight: MediaQuery.of(context).size.height * 0.68,
+          maxHeight: MediaQuery.of(context).size.height * 0.85,
         ),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),

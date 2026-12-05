@@ -65,7 +65,7 @@ class ShaderManager {
 
   UpscalePreset defaultUpscale =
       !kIsWeb && (Platform.isAndroid || Platform.isIOS)
-          ? UpscalePreset.eco
+          ? UpscalePreset.off
           : UpscalePreset.balanced;
   AsciiMode defaultAscii = AsciiMode.off;
 
@@ -183,10 +183,12 @@ class ShaderManager {
       final separator = Platform.isWindows ? ';' : ':';
 
       if (Platform.isAndroid) {
-        await platform.setProperty('hwdec', 'mediacodec-copy');
-        if (chain.isNotEmpty) {
-          await platform.setProperty('vo', 'gpu');
-        }
+        // AndroidVideoController strictly sequences vo=null -> vo=gpu once the
+        // Surface --wid pointer is attached; setting vo=gpu earlier crashes mpv.
+        await platform.setProperty(
+          'hwdec',
+          chain.isNotEmpty ? 'auto-copy' : 'auto-safe',
+        );
       } else if (!kIsWeb) {
         // Hardware decode to host/EGL-safe frames so GLSL shaders and
         // isolated EGL contexts never fall back to slow CPU decode or tear.

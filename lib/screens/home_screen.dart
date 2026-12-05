@@ -510,10 +510,18 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final brand = Row(
       mainAxisSize: MainAxisSize.min,
-      children: const [
-        NothingStatusLed(active: true),
-        SizedBox(width: 10),
-        Text(
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Image.asset(
+            'assets/icon.png',
+            width: 26,
+            height: 26,
+            fit: BoxFit.cover,
+          ),
+        ),
+        const SizedBox(width: 10),
+        const Text(
           'NothingAnime',
           style: TextStyle(
             fontSize: 19,
